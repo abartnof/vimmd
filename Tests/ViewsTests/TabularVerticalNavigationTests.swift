@@ -587,6 +587,332 @@ func testNavigatingFromRow2Col0ToRow1Col0KeepsFirstCharVisibleWithRuler() throws
     }
 }
 
+// 16. Scrolling down with 'j' and back up with 'k' in a wrapped CSV keeps caret visible
+func testScrollingDownWithJAndUpWithKInWrappedCSV() throws {
+    var rows = ["ID,Description"]
+    for i in 1...20 {
+        rows.append("\(i),\"Row \(i) has a long wrapped description that spans multiple visual lines inside the tabular cell layout so row height exceeds unwrapped line height\"")
+    }
+    let csv = rows.joined(separator: "\n") + "\n"
+
+    let window = NSWindow(
+        contentRect: NSRect(x: 100, y: 100, width: 400, height: 200),
+        styleMask: [.titled, .closable, .resizable],
+        backing: .buffered,
+        defer: false
+    )
+    let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
+    scrollView.hasVerticalScroller = true
+    scrollView.hasHorizontalScroller = true
+    let tv = VimMDTextView(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
+    tv.minSize = NSSize(width: 0, height: 200)
+    tv.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+    tv.isVerticallyResizable = true
+    tv.documentSyntaxType = .csv
+    tv.isTabularDocument = true
+    tv.wrapTableCells = true
+
+    let session = VimSession(initialText: csv)
+    tv.session = session
+    scrollView.documentView = tv
+    window.contentView = scrollView
+    window.makeFirstResponder(tv)
+
+    tv.updateSyntaxStyling(force: true)
+    tv.updateFrameHeightToFitText()
+    tv.resetScrollToTopLeft()
+
+    tv.positionCaret(atRow: 0, column: 0)
+
+    // Repeatedly press 'j' until well past the 200pt viewport height
+    for step in 1...12 {
+        sendKey(tv, char: "j")
+        let caret = tv.currentCaretRect
+        let visible = tv.visibleRect
+        guard caret.minY >= visible.minY - 0.5 && caret.maxY <= visible.maxY + 0.5 else {
+            throw NSError(
+                domain: "TabularVerticalNav",
+                code: 301,
+                userInfo: [NSLocalizedDescriptionKey: "After \(step) 'j' presses, caret \(caret) is outside visibleRect \(visible) (clipY=\(scrollView.contentView.bounds.origin.y))"]
+            )
+        }
+    }
+
+    guard scrollView.contentView.bounds.origin.y > 0 else {
+        throw NSError(
+            domain: "TabularVerticalNav",
+            code: 302,
+            userInfo: [NSLocalizedDescriptionKey: "Expected scrollView.contentView.bounds.origin.y > 0 after scrolling down, got \(scrollView.contentView.bounds.origin.y)"]
+        )
+    }
+
+    // Repeatedly press 'k' back up to row 0
+    for step in 1...12 {
+        sendKey(tv, char: "k")
+        let caret = tv.currentCaretRect
+        let visible = tv.visibleRect
+        guard caret.minY >= visible.minY - 0.5 && caret.maxY <= visible.maxY + 0.5 else {
+            throw NSError(
+                domain: "TabularVerticalNav",
+                code: 303,
+                userInfo: [NSLocalizedDescriptionKey: "After \(step) 'k' presses, caret \(caret) is outside visibleRect \(visible) (clipY=\(scrollView.contentView.bounds.origin.y))"]
+            )
+        }
+    }
+
+    guard scrollView.contentView.bounds.origin.y <= 0.5 else {
+        throw NSError(
+            domain: "TabularVerticalNav",
+            code: 304,
+            userInfo: [NSLocalizedDescriptionKey: "Expected scrollView to scroll back to top (y <= 0.5), got \(scrollView.contentView.bounds.origin.y)"]
+        )
+    }
+}
+
+// 17. Horizontal scrolling to an offscreen column keeps caret visible (even when current row raw text is short)
+func testScrollingHorizontallyToOffscreenColumn() throws {
+    let header = (0..<8).map { "ColumnHeader\($0)_WideEnoughForTabular" }.joined(separator: ",")
+    let row1 = (0..<8).map { "v\($0)" }.joined(separator: ",")
+    let csv = "\(header)\n\(row1)\n"
+
+    let window = NSWindow(
+        contentRect: NSRect(x: 100, y: 100, width: 400, height: 200),
+        styleMask: [.titled, .closable, .resizable],
+        backing: .buffered,
+        defer: false
+    )
+    let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
+    scrollView.hasVerticalScroller = true
+    scrollView.hasHorizontalScroller = true
+    let tv = VimMDTextView(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
+    tv.minSize = NSSize(width: 0, height: 200)
+    tv.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+    tv.isVerticallyResizable = true
+    tv.documentSyntaxType = .csv
+    tv.isTabularDocument = true
+    tv.wrapTableCells = true
+
+    let session = VimSession(initialText: csv)
+    tv.session = session
+    scrollView.documentView = tv
+    window.contentView = scrollView
+    window.makeFirstResponder(tv)
+
+    tv.updateSyntaxStyling(force: true)
+    tv.updateFrameHeightToFitText()
+    tv.resetScrollToTopLeft()
+
+    // Jump to Row 1, Column 5 (raw text "v0,v1,v2,v3,v4,v5" is tiny, but tabular col 5 is past 400px)
+    tv.positionCaret(atRow: 1, column: 5)
+    let caretRight = tv.currentCaretRect
+    let visibleRight = tv.visibleRect
+    guard scrollView.contentView.bounds.origin.x > 0 else {
+        throw NSError(
+            domain: "TabularVerticalNav",
+            code: 305,
+            userInfo: [NSLocalizedDescriptionKey: "Expected horizontal scroll origin.x > 0 for column 5, got \(scrollView.contentView.bounds.origin.x)"]
+        )
+    }
+    guard caretRight.minX >= visibleRight.minX - 0.5 && caretRight.maxX <= visibleRight.maxX + 0.5 else {
+        throw NSError(
+            domain: "TabularVerticalNav",
+            code: 306,
+            userInfo: [NSLocalizedDescriptionKey: "Caret \(caretRight) not horizontally visible in \(visibleRight)"]
+        )
+    }
+
+    // Jump back to Row 1, Column 0
+    tv.positionCaret(atRow: 1, column: 0)
+    let caretLeft = tv.currentCaretRect
+    let visibleLeft = tv.visibleRect
+    guard caretLeft.minX >= visibleLeft.minX - 0.5 && caretLeft.maxX <= visibleLeft.maxX + 0.5 else {
+        throw NSError(
+            domain: "TabularVerticalNav",
+            code: 307,
+            userInfo: [NSLocalizedDescriptionKey: "Caret \(caretLeft) not horizontally visible after returning to col 0 in \(visibleLeft)"]
+        )
+    }
+}
+
+// 18. Scrolling with rulers and frozen panes keeps caret unoccluded by pinned header/column
+func testScrollingWithRulersAndFrozenPanes() throws {
+    var rows = [(0..<6).map { "HeaderCol\($0)_Wide" }.joined(separator: ",")]
+    for i in 1...20 {
+        rows.append("R\(i),\"Row \(i) wrapped description cell that is long enough to wrap across multiple lines\",C2_\(i),C3_\(i),C4_\(i),C5_\(i)")
+    }
+    let csv = rows.joined(separator: "\n") + "\n"
+
+    let window = NSWindow(
+        contentRect: NSRect(x: 100, y: 100, width: 450, height: 220),
+        styleMask: [.titled, .closable, .resizable],
+        backing: .buffered,
+        defer: false
+    )
+    let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 450, height: 220))
+    scrollView.hasVerticalScroller = true
+    scrollView.hasHorizontalScroller = true
+
+    let tv = VimMDTextView(frame: NSRect(x: 0, y: 0, width: 450, height: 220))
+    tv.minSize = NSSize(width: 0, height: 220)
+    tv.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+    tv.isVerticallyResizable = true
+    tv.documentSyntaxType = .csv
+    tv.isTabularDocument = true
+    tv.wrapTableCells = true
+    tv.freezeFirstRow = true
+    tv.freezeFirstColumn = true
+
+    let session = VimSession(initialText: csv)
+    tv.session = session
+    scrollView.documentView = tv
+
+    let lineRuler = LineNumberRulerView(scrollView: scrollView, orientation: .verticalRuler)
+    lineRuler.clientView = tv
+    scrollView.hasVerticalRuler = true
+    scrollView.verticalRulerView = lineRuler
+    let colRuler = ColumnLetterRulerView(scrollView: scrollView, orientation: .horizontalRuler)
+    colRuler.clientView = tv
+    scrollView.hasHorizontalRuler = true
+    scrollView.horizontalRulerView = colRuler
+    scrollView.rulersVisible = true
+    lineRuler.updateThickness(for: tv)
+
+    window.contentView = scrollView
+    window.makeFirstResponder(tv)
+
+    tv.updateSyntaxStyling(force: true)
+    tv.updateFrameHeightToFitText()
+    tv.resetScrollToTopLeft()
+
+    // Scroll down with 'j'
+    tv.positionCaret(atRow: 0, column: 1)
+    for step in 1...10 {
+        sendKey(tv, char: "j")
+        let caret = tv.currentCaretRect
+        let visible = tv.visibleRect
+        guard caret.minY >= visible.minY - 0.5 && caret.maxY <= visible.maxY + 0.5 else {
+            throw NSError(
+                domain: "TabularVerticalNav",
+                code: 308,
+                userInfo: [NSLocalizedDescriptionKey: "Frozen: after \(step) 'j', caret \(caret) outside visibleRect \(visible)"]
+            )
+        }
+    }
+
+    // Scroll back up to Row 1 and check it is not occluded by pinnedHeaderRect
+    for step in 1...9 {
+        sendKey(tv, char: "k")
+        let caret = tv.currentCaretRect
+        let visible = tv.visibleRect
+        guard caret.minY >= visible.minY - 0.5 && caret.maxY <= visible.maxY + 0.5 else {
+            throw NSError(
+                domain: "TabularVerticalNav",
+                code: 309,
+                userInfo: [NSLocalizedDescriptionKey: "Frozen: after \(step) 'k', caret \(caret) outside visibleRect \(visible)"]
+            )
+        }
+    }
+    if let headerRect = tv.pinnedHeaderRect() {
+        let caret = tv.currentCaretRect
+        guard caret.minY >= headerRect.maxY - 0.5 else {
+            throw NSError(
+                domain: "TabularVerticalNav",
+                code: 310,
+                userInfo: [NSLocalizedDescriptionKey: "Row 1 caret \(caret) occluded by pinnedHeaderRect \(headerRect)"]
+            )
+        }
+    }
+
+    // Scroll horizontally to Column 5 then back to Column 1 (not occluded by pinnedColumnRect)
+    tv.positionCaret(atRow: 1, column: 5)
+    let caretRight = tv.currentCaretRect
+    let visibleRight = tv.visibleRect
+    guard caretRight.minX >= visibleRight.minX - 0.5 && caretRight.maxX <= visibleRight.maxX + 0.5 else {
+        throw NSError(
+            domain: "TabularVerticalNav",
+            code: 311,
+            userInfo: [NSLocalizedDescriptionKey: "Frozen: col 5 caret \(caretRight) outside visibleRect \(visibleRight)"]
+        )
+    }
+
+    tv.positionCaret(atRow: 1, column: 1)
+    if let colRect = tv.pinnedColumnRect() {
+        let caret = tv.currentCaretRect
+        guard caret.minX >= colRect.maxX - 0.5 else {
+            throw NSError(
+                domain: "TabularVerticalNav",
+                code: 312,
+                userInfo: [NSLocalizedDescriptionKey: "Col 1 caret \(caret) occluded by pinnedColumnRect \(colRect)"]
+            )
+        }
+    }
+}
+
+// 19. Scrolling with rulers and magnification keeps caret visible
+func testScrollingWithMagnification() throws {
+    var rows = ["ID,Description"]
+    for i in 1...20 {
+        rows.append("\(i),\"Row \(i) wrapped description cell that spans multiple lines\"")
+    }
+    let csv = rows.joined(separator: "\n") + "\n"
+
+    let window = NSWindow(
+        contentRect: NSRect(x: 100, y: 100, width: 450, height: 220),
+        styleMask: [.titled, .closable, .resizable],
+        backing: .buffered,
+        defer: false
+    )
+    let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 450, height: 220))
+    scrollView.hasVerticalScroller = true
+    scrollView.hasHorizontalScroller = true
+    scrollView.allowsMagnification = true
+
+    let tv = VimMDTextView(frame: NSRect(x: 0, y: 0, width: 450, height: 220))
+    tv.minSize = NSSize(width: 0, height: 220)
+    tv.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+    tv.isVerticallyResizable = true
+    tv.documentSyntaxType = .csv
+    tv.isTabularDocument = true
+    tv.wrapTableCells = true
+
+    let session = VimSession(initialText: csv)
+    tv.session = session
+    scrollView.documentView = tv
+
+    let lineRuler = LineNumberRulerView(scrollView: scrollView, orientation: .verticalRuler)
+    lineRuler.clientView = tv
+    scrollView.hasVerticalRuler = true
+    scrollView.verticalRulerView = lineRuler
+    let colRuler = ColumnLetterRulerView(scrollView: scrollView, orientation: .horizontalRuler)
+    colRuler.clientView = tv
+    scrollView.hasHorizontalRuler = true
+    scrollView.horizontalRulerView = colRuler
+    scrollView.rulersVisible = true
+    lineRuler.updateThickness(for: tv)
+
+    window.contentView = scrollView
+    window.makeFirstResponder(tv)
+    scrollView.magnification = 1.5
+
+    tv.updateSyntaxStyling(force: true)
+    tv.updateFrameHeightToFitText()
+    tv.resetScrollToTopLeft()
+
+    tv.positionCaret(atRow: 0, column: 0)
+    for step in 1...10 {
+        sendKey(tv, char: "j")
+        let caret = tv.currentCaretRect
+        let visible = tv.visibleRect
+        guard caret.minY >= visible.minY - 0.5 && caret.maxY <= visible.maxY + 0.5 else {
+            throw NSError(
+                domain: "TabularVerticalNav",
+                code: 313,
+                userInfo: [NSLocalizedDescriptionKey: "Magnified: after \(step) 'j', caret \(caret) outside visibleRect \(visible)"]
+            )
+        }
+    }
+}
+
 // MARK: - Test Runner Main
 var testsPassed = 0
 var testsFailed = 0
@@ -608,7 +934,11 @@ let allTests: [(String, () throws -> Void)] = [
     ("testIntraCellColumnOffsetPreservedOnDownNavigation", testIntraCellColumnOffsetPreservedOnDownNavigation),
     ("testIntraCellOffsetClampingAtShorterCellAndSubsequentDownNavigation", testIntraCellOffsetClampingAtShorterCellAndSubsequentDownNavigation),
     ("testIntraCellOffsetPreservedOnUpNavigation", testIntraCellOffsetPreservedOnUpNavigation),
-    ("testNavigatingFromRow2Col0ToRow1Col0KeepsFirstCharVisibleWithRuler", testNavigatingFromRow2Col0ToRow1Col0KeepsFirstCharVisibleWithRuler)
+    ("testNavigatingFromRow2Col0ToRow1Col0KeepsFirstCharVisibleWithRuler", testNavigatingFromRow2Col0ToRow1Col0KeepsFirstCharVisibleWithRuler),
+    ("testScrollingDownWithJAndUpWithKInWrappedCSV", testScrollingDownWithJAndUpWithKInWrappedCSV),
+    ("testScrollingHorizontallyToOffscreenColumn", testScrollingHorizontallyToOffscreenColumn),
+    ("testScrollingWithRulersAndFrozenPanes", testScrollingWithRulersAndFrozenPanes),
+    ("testScrollingWithMagnification", testScrollingWithMagnification)
 ]
 
 for (name, test) in allTests {

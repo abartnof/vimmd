@@ -380,6 +380,261 @@ func testHeadingFontSizeCaretScaling() throws {
     }
 }
 
+private final class RecordingTextView: VimMDTextView {
+    var recordedDirtyRects: [NSRect] = []
+    override func setNeedsDisplay(_ invalidRect: NSRect) {
+        recordedDirtyRects.append(invalidRect)
+        super.setNeedsDisplay(invalidRect)
+    }
+}
+
+func testStaleBlockCursorInvalidatedOnMoveAndSelectionChange() throws {
+    let md = "# Big Heading\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nliiiii\n"
+    let textView = RecordingTextView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+    let session = VimSession(initialText: md)
+    textView.session = session
+    textView.documentSyntaxType = .markdown
+    textView.updateSyntaxStyling(force: true)
+    textView.layoutManager?.ensureLayout(for: textView.textContainer!)
+
+    let line1Rect = textView.insertionBaseRect(at: 0)
+    let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 400, pixelsHigh: 300, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+    let context = NSGraphicsContext(bitmapImageRep: rep)!
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = context
+    textView.drawInsertionPoint(in: NSRect(x: line1Rect.minX, y: line1Rect.minY, width: 1, height: line1Rect.height), color: VimModeTheme.color(for: VIM_MODE_NORMAL), turnedOn: true)
+    NSGraphicsContext.restoreGraphicsState()
+
+    guard let hashCursorRect = textView.lastDrawnCursorRect else {
+        throw NSError(domain: "ThemeTests", code: 60, userInfo: [NSLocalizedDescriptionKey: "lastDrawnCursorRect was nil after drawing cursor on #"])
+    }
+
+    let line8Index = (md as NSString).range(of: "liiiii").location + 1
+    let expectedExpanded = hashCursorRect.insetBy(dx: -1, dy: -1)
+
+    // Case A: Direct setSelectedRange without calling updateCaretAppearance()
+    textView.recordedDirtyRects.removeAll()
+    textView.setSelectedRange(NSRange(location: line8Index, length: 0))
+    let invalidatedBySelection = textView.recordedDirtyRects.contains { $0.contains(expectedExpanded) }
+    guard invalidatedBySelection else {
+        throw NSError(domain: "ThemeTests", code: 61, userInfo: [NSLocalizedDescriptionKey: "setSelectedRange did not invalidate full previous block rect with margin (\(expectedExpanded)); got \(textView.recordedDirtyRects)"])
+    }
+
+    // Case B: updateCaretAppearance() also invalidates previous block rect with margin
+    textView.lastDrawnCursorRect = hashCursorRect
+    textView.recordedDirtyRects.removeAll()
+    textView.updateCaretAppearance()
+    let invalidatedByUpdate = textView.recordedDirtyRects.contains { $0.contains(expectedExpanded) }
+    guard invalidatedByUpdate else {
+        throw NSError(domain: "ThemeTests", code: 62, userInfo: [NSLocalizedDescriptionKey: "updateCaretAppearance did not invalidate full previous block rect with margin (\(expectedExpanded)); got \(textView.recordedDirtyRects)"])
+    }
+}
+
+func testDrawInsertionPointOffErasesFullPreviousBlockAndRestoresDelimiterColor() throws {
+    let customDelim = NSColor(srgbRed: 0.90, green: 0.10, blue: 0.20, alpha: 1.0)
+    let originalDefaultsData = UserDefaults.standard.data(forKey: DelimiterColorManager.userDefaultsKey)
+    defer {
+        if let data = originalDefaultsData {
+            UserDefaults.standard.set(data, forKey: DelimiterColorManager.userDefaultsKey)
+            DelimiterColorManager.shared.invalidateCache()
+        } else {
+            DelimiterColorManager.shared.resetToDefault()
+        }
+    }
+    DelimiterColorManager.shared.delimiterColor = customDelim
+
+    let md = "# Big Heading\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nliiiii\n"
+    let textView = VimMDTextView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+    textView.backgroundColor = NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)
+    let session = VimSession(initialText: md)
+    textView.session = session
+    textView.documentSyntaxType = .markdown
+    textView.updateSyntaxStyling(force: true)
+    textView.layoutManager?.ensureLayout(for: textView.textContainer!)
+
+    let line1Base = textView.insertionBaseRect(at: 0)
+    let line1Proposed = NSRect(x: line1Base.minX, y: line1Base.minY, width: 1, height: line1Base.height)
+
+    // Use a flipped bitmap context matching NSTextView coordinate space
+    let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 400, pixelsHigh: 300, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+    let baseContext = NSGraphicsContext(bitmapImageRep: rep)!
+    let flippedContext = NSGraphicsContext(cgContext: baseContext.cgContext, flipped: true)
+
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = flippedContext
+    let cg = flippedContext.cgContext
+    cg.translateBy(x: 0, y: 300)
+    cg.scaleBy(x: 1, y: -1)
+
+    textView.backgroundColor.setFill()
+    NSRect(x: 0, y: 0, width: 400, height: 300).fill()
+
+    // Draw block cursor ON at '#' (line 1, 22pt bold)
+    textView.drawInsertionPoint(in: line1Proposed, color: VimModeTheme.color(for: VIM_MODE_NORMAL), turnedOn: true)
+    guard let hashRect = textView.lastDrawnCursorRect else {
+        NSGraphicsContext.restoreGraphicsState()
+        throw NSError(domain: "ThemeTests", code: 63, userInfo: [NSLocalizedDescriptionKey: "lastDrawnCursorRect nil after turnedOn: true"])
+    }
+
+    // Move selection to narrow 'i' on line 8 before AppKit calls turnedOn: false with line 1's 1pt rect
+    let narrowIndex = (md as NSString).range(of: "liiiii").location + 1
+    textView.setSelectedRange(NSRange(location: narrowIndex, length: 0))
+
+    let narrowWidth = textView.glyphCellWidth(at: narrowIndex)
+    guard hashRect.width > narrowWidth + 2.0 else {
+        NSGraphicsContext.restoreGraphicsState()
+        throw NSError(domain: "ThemeTests", code: 64, userInfo: [NSLocalizedDescriptionKey: "Expected '#' width (\(hashRect.width)) > 'i' width (\(narrowWidth))"])
+    }
+
+    // Simulate AppKit erasing the old 1pt rect at line 1 after selectedRange moved to line 8
+    textView.drawInsertionPoint(in: line1Proposed, color: VimModeTheme.color(for: VIM_MODE_NORMAL), turnedOn: false)
+    NSGraphicsContext.restoreGraphicsState()
+
+    // Check right strip of the old '#' block rect is erased back to pure white (no stale grey cursor pixels)
+    let normalRGB = VimModeTheme.color(for: VIM_MODE_NORMAL).usingColorSpace(.deviceRGB)!
+    let probeXStart = Int(ceil(hashRect.minX + narrowWidth + 1))
+    let probeXEnd = Int(floor(hashRect.maxX - 1))
+    let probeYTop = Int(ceil(hashRect.minY + 1))
+    let probeYBottom = Int(floor(hashRect.maxY - 1))
+
+    guard probeXStart <= probeXEnd && probeYTop <= probeYBottom else {
+        throw NSError(domain: "ThemeTests", code: 68, userInfo: [NSLocalizedDescriptionKey: "Invalid probe range x=\(probeXStart)...\(probeXEnd), y=\(probeYTop)...\(probeYBottom)"])
+    }
+
+    var sawRedDelimiterPixel = false
+    for y in probeYTop...probeYBottom {
+        for x in probeXStart...probeXEnd {
+            guard let px = rep.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
+            let isGreyCursor = abs(px.redComponent - normalRGB.redComponent) < 0.08 &&
+                               abs(px.greenComponent - normalRGB.greenComponent) < 0.08 &&
+                               abs(px.blueComponent - normalRGB.blueComponent) < 0.08
+            if isGreyCursor {
+                throw NSError(domain: "ThemeTests", code: 65, userInfo: [NSLocalizedDescriptionKey: "Stale grey block cursor pixel found at (\(x), \(y)) after turnedOn: false: \(px)"])
+            }
+        }
+    }
+
+    // Verify restored '#' glyph used stored delimiter color (red), not textColor
+    for y in probeYTop...probeYBottom {
+        for x in Int(ceil(hashRect.minX))...probeXEnd {
+            guard let px = rep.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
+            if px.redComponent > 0.75 && px.greenComponent < 0.35 && px.blueComponent < 0.45 {
+                sawRedDelimiterPixel = true
+                break
+            }
+        }
+        if sawRedDelimiterPixel { break }
+    }
+    guard sawRedDelimiterPixel else {
+        throw NSError(domain: "ThemeTests", code: 66, userInfo: [NSLocalizedDescriptionKey: "Expected restored '#' delimiter to be rendered with stored delimiterColor (red), not textColor"])
+    }
+
+    // Late stale turnedOn: false after line 8 cursor already drew:
+    // Paint a sentinel blue marker across line 1's 1pt rect, draw line 8 ON, then fire stale line 1 turnedOn: false.
+    // It MUST return early: no 1pt white stripe sliced through line 1, and lastDrawnCursorRect stays at line 8.
+    let line8Base = textView.insertionBaseRect(at: narrowIndex)
+    let line8Proposed = NSRect(x: line8Base.minX, y: line8Base.minY, width: 1, height: line8Base.height)
+    let sentinel = NSColor(srgbRed: 0.0, green: 0.0, blue: 1.0, alpha: 1.0)
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = flippedContext
+    sentinel.setFill()
+    line1Proposed.fill()
+    textView.drawInsertionPoint(in: line8Proposed, color: VimModeTheme.color(for: VIM_MODE_NORMAL), turnedOn: true)
+    let line8Rect = textView.lastDrawnCursorRect!
+    textView.drawInsertionPoint(in: line1Proposed, color: VimModeTheme.color(for: VIM_MODE_NORMAL), turnedOn: false)
+    NSGraphicsContext.restoreGraphicsState()
+
+    guard textView.lastDrawnCursorRect == line8Rect else {
+        throw NSError(domain: "ThemeTests", code: 67, userInfo: [NSLocalizedDescriptionKey: "Erasing stale line 1 rect overwrote lastDrawnCursorRect from \(line8Rect) to \(String(describing: textView.lastDrawnCursorRect))"])
+    }
+    let stripeProbeX = Int(floor(line1Proposed.minX))
+    let stripeProbeY = Int(floor(line1Proposed.midY))
+    if let px = rep.colorAt(x: stripeProbeX, y: stripeProbeY)?.usingColorSpace(.deviceRGB) {
+        let isWhite = px.redComponent > 0.9 && px.greenComponent > 0.9 && px.blueComponent > 0.9
+        if isWhite {
+            throw NSError(domain: "ThemeTests", code: 69, userInfo: [NSLocalizedDescriptionKey: "Late stale turnedOn: false painted a 1pt background stripe through line 1 at (\(stripeProbeX), \(stripeProbeY)): \(px)"])
+        }
+    }
+}
+
+func testTabularDrawInsertionPointOffDoesNotEraseWrongCell() throws {
+    let csv = "HeaderA,HeaderB\nRowTwoA,RowTwoB\n"
+    let textView = VimMDTextView(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
+    textView.backgroundColor = NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)
+    textView.isTabularDocument = true
+    textView.documentSyntaxType = .csv
+    textView.isTSV = false
+    let session = VimSession(initialText: csv)
+    textView.session = session
+    textView.updateSyntaxStyling(force: true)
+    textView.layoutManager?.ensureLayout(for: textView.textContainer!)
+
+    let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 400, pixelsHigh: 200, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+    let baseContext = NSGraphicsContext(bitmapImageRep: rep)!
+    let flippedContext = NSGraphicsContext(cgContext: baseContext.cgContext, flipped: true)
+
+    let row1Base = textView.insertionBaseRect(at: 0)
+    let row1Proposed = NSRect(x: row1Base.minX, y: row1Base.minY, width: 1, height: row1Base.height)
+    let row2Index = (csv as NSString).range(of: "RowTwoA").location
+    let row2Base = textView.insertionBaseRect(at: row2Index)
+    let row2Proposed = NSRect(x: row2Base.minX, y: row2Base.minY, width: 1, height: row2Base.height)
+
+    let normalRGB = VimModeTheme.color(for: VIM_MODE_NORMAL).usingColorSpace(.deviceRGB)!
+
+    // Part A: Draw Row 1 ON, move selectedRange to Row 2, then erase Row 1's old rect.
+    // Must erase Row 1 (with header background), NOT touch Row 2, and NOT move lastDrawnCursorRect to Row 2.
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = flippedContext
+    let cg = flippedContext.cgContext
+    cg.translateBy(x: 0, y: 200)
+    cg.scaleBy(x: 1, y: -1)
+    textView.backgroundColor.setFill()
+    NSRect(x: 0, y: 0, width: 400, height: 200).fill()
+
+    textView.setSelectedRange(NSRange(location: 0, length: 0))
+    textView.drawInsertionPoint(in: row1Proposed, color: VimModeTheme.color(for: VIM_MODE_NORMAL), turnedOn: true)
+    let row1Rect = textView.lastDrawnCursorRect!
+
+    // Paint Row 2 with a sentinel color to verify erasing Row 1 doesn't touch Row 2.
+    let sentinel = NSColor(srgbRed: 0.0, green: 0.8, blue: 0.2, alpha: 1.0)
+    sentinel.setFill()
+    NSRect(x: row2Base.minX, y: row2Base.minY, width: 10, height: row2Base.height).fill()
+
+    textView.setSelectedRange(NSRange(location: row2Index, length: 0))
+    textView.drawInsertionPoint(in: row1Proposed, color: VimModeTheme.color(for: VIM_MODE_NORMAL), turnedOn: false)
+    NSGraphicsContext.restoreGraphicsState()
+
+    guard textView.lastDrawnCursorRect == row1Rect else {
+        throw NSError(domain: "ThemeTests", code: 70, userInfo: [NSLocalizedDescriptionKey: "Erasing Row 1 after move changed lastDrawnCursorRect from \(row1Rect) to \(String(describing: textView.lastDrawnCursorRect))"])
+    }
+    if let r2px = rep.colorAt(x: Int(row2Base.minX + 2), y: Int(row2Base.midY))?.usingColorSpace(.deviceRGB) {
+        guard r2px.greenComponent > 0.6 && r2px.redComponent < 0.2 else {
+            throw NSError(domain: "ThemeTests", code: 71, userInfo: [NSLocalizedDescriptionKey: "Erasing Row 1 erroneously overwrote Row 2 pixel: \(r2px)"])
+        }
+    }
+
+    // Part B: Draw Row 2 ON, then send a late stale turnedOn: false for Row 1.
+    // Must return early: Row 2's live grey cursor stays intact and lastDrawnCursorRect stays at Row 2.
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = flippedContext
+    textView.drawInsertionPoint(in: row2Proposed, color: VimModeTheme.color(for: VIM_MODE_NORMAL), turnedOn: true)
+    let row2Rect = textView.lastDrawnCursorRect!
+    textView.drawInsertionPoint(in: row1Proposed, color: VimModeTheme.color(for: VIM_MODE_NORMAL), turnedOn: false)
+    NSGraphicsContext.restoreGraphicsState()
+
+    guard textView.lastDrawnCursorRect == row2Rect else {
+        throw NSError(domain: "ThemeTests", code: 72, userInfo: [NSLocalizedDescriptionKey: "Late stale Row 1 erase overwrote lastDrawnCursorRect from \(row2Rect) to \(String(describing: textView.lastDrawnCursorRect))"])
+    }
+    if let r2Live = rep.colorAt(x: Int(row2Rect.maxX - 1), y: Int(row2Rect.minY + 1))?.usingColorSpace(.deviceRGB) {
+        let isStillCursor = abs(r2Live.redComponent - normalRGB.redComponent) < 0.08 &&
+                            abs(r2Live.greenComponent - normalRGB.greenComponent) < 0.08 &&
+                            abs(r2Live.blueComponent - normalRGB.blueComponent) < 0.08
+        guard isStillCursor else {
+            throw NSError(domain: "ThemeTests", code: 73, userInfo: [NSLocalizedDescriptionKey: "Late stale Row 1 erase wiped Row 2 live cursor pixel: \(r2Live)"])
+        }
+    }
+}
+
 print("=== Cursor Morphology & Mode Theme Unit Tests ===")
 var total = 0
 var passed = 0
@@ -394,7 +649,10 @@ let tests: [(String, () throws -> Void)] = [
     ("testInsertionBaseRectAtEOFTrailingNewline", testInsertionBaseRectAtEOFTrailingNewline),
     ("testMultibyteAndSurrogatePairCursor", testMultibyteAndSurrogatePairCursor),
     ("testInsertModeBlinkOffDoesNotDrawCharacter", testInsertModeBlinkOffDoesNotDrawCharacter),
-    ("testHeadingFontSizeCaretScaling", testHeadingFontSizeCaretScaling)
+    ("testHeadingFontSizeCaretScaling", testHeadingFontSizeCaretScaling),
+    ("testStaleBlockCursorInvalidatedOnMoveAndSelectionChange", testStaleBlockCursorInvalidatedOnMoveAndSelectionChange),
+    ("testDrawInsertionPointOffErasesFullPreviousBlockAndRestoresDelimiterColor", testDrawInsertionPointOffErasesFullPreviousBlockAndRestoresDelimiterColor),
+    ("testTabularDrawInsertionPointOffDoesNotEraseWrongCell", testTabularDrawInsertionPointOffDoesNotEraseWrongCell)
 ]
 
 for (name, test) in tests {

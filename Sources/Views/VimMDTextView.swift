@@ -394,6 +394,7 @@ open class VimMDTextView: NSTextView {
     }
 
     public func resetScrollToTopLeft() {
+        invalidatePreviousCursorRect()
         if self.frame.origin != .zero {
             self.setFrameOrigin(.zero)
         }
@@ -578,6 +579,8 @@ open class VimMDTextView: NSTextView {
 
     public func updateSyntaxStyling(force: Bool = false) {
         invalidateColumnWidthsCache()
+        invalidatePreviousCursorRect()
+        clearDrawnCursorCharIndex()
         guard let storage = self.textStorage else { return }
         storage.beginEditing()
         performSyntaxStyling(in: storage, force: force)
@@ -685,6 +688,8 @@ open class VimMDTextView: NSTextView {
         }
 
         invalidateColumnWidthsCache()
+        invalidatePreviousCursorRect()
+        clearDrawnCursorCharIndex()
         if let storage = self.textStorage {
             storage.beginEditing()
             if targetRange.location <= storage.length && targetRange.location + targetRange.length <= storage.length {
@@ -741,6 +746,7 @@ open class VimMDTextView: NSTextView {
 
     public func synchronizeCaretWithSession() {
         guard let session = session else { return }
+        invalidatePreviousCursorRect()
         if session.mode == VIM_MODE_VISUAL, let visualRange = session.visualSelectionRange {
             self.currentSelectedRange = visualRange
             self.setSelectedRange(visualRange)
@@ -763,6 +769,78 @@ open class VimMDTextView: NSTextView {
         self.enclosingScrollView?.verticalRulerView?.needsDisplay = true
     }
 
+    override open func scrollRangeToVisible(_ range: NSRange) {
+        guard isTabularDocument else {
+            super.scrollRangeToVisible(range)
+            return
+        }
+        let docLength = (self.string as NSString).length
+        guard docLength > 0 else {
+            resetScrollToTopLeft()
+            return
+        }
+        let startLoc = max(0, min(docLength, range.location))
+        var targetRect = insertionBaseRect(at: startLoc)
+        targetRect.size.width = max(targetRect.width, glyphCellWidth(at: startLoc))
+
+        if range.length > 0 {
+            let endLoc = max(startLoc, min(docLength, range.location + range.length - 1))
+            if endLoc != startLoc {
+                var endRect = insertionBaseRect(at: endLoc)
+                endRect.size.width = max(endRect.width, glyphCellWidth(at: endLoc))
+                targetRect = targetRect.union(endRect)
+            }
+        }
+
+        let visible = self.visibleRect
+        if let scrollView = self.enclosingScrollView {
+            let clip = scrollView.contentView
+            let mag = max(0.001, scrollView.magnification)
+            let rulerLeft = clip.bounds.origin.x + verticalRulerThickness / mag
+            let rulerTop = clip.bounds.origin.y + horizontalRulerThickness / mag
+            var effectiveMinX = max(visible.minX, rulerLeft)
+            var effectiveMinY = max(visible.minY, rulerTop)
+
+            if isFirstRowFrozenActive, let headerRect = pinnedHeaderRect() {
+                let row0MaxY = rowRect(for: 0)?.maxY ?? headerRect.height
+                if targetRect.minY >= row0MaxY {
+                    effectiveMinY = max(effectiveMinY, rulerTop + headerRect.height)
+                }
+            }
+            if isFirstColumnFrozenActive, let colRect = pinnedColumnRect() {
+                let col0MaxX = textContainerInset.width + colRect.width
+                if targetRect.minX >= col0MaxX {
+                    effectiveMinX = max(effectiveMinX, rulerLeft + colRect.width)
+                }
+            }
+
+            var deltaX: CGFloat = 0
+            var deltaY: CGFloat = 0
+            if targetRect.minX < effectiveMinX {
+                deltaX = targetRect.minX - effectiveMinX
+            } else if targetRect.maxX > visible.maxX {
+                deltaX = min(targetRect.maxX - visible.maxX, targetRect.minX - effectiveMinX)
+            }
+            if targetRect.minY < effectiveMinY {
+                deltaY = targetRect.minY - effectiveMinY
+            } else if targetRect.maxY > visible.maxY {
+                deltaY = min(targetRect.maxY - visible.maxY, targetRect.minY - effectiveMinY)
+            }
+            if abs(deltaX) > 0.001 || abs(deltaY) > 0.001 {
+                let minOriginX = verticalRulerOffset / mag
+                let minOriginY = horizontalRulerOffset / mag
+                let maxOriginX = max(minOriginX, self.bounds.maxX - clip.bounds.width)
+                let maxOriginY = max(minOriginY, self.bounds.maxY - clip.bounds.height)
+                let newX = min(maxOriginX, max(minOriginX, clip.bounds.origin.x + deltaX))
+                let newY = min(maxOriginY, max(minOriginY, clip.bounds.origin.y + deltaY))
+                clip.scroll(to: NSPoint(x: newX, y: newY))
+                scrollView.reflectScrolledClipView(clip)
+            }
+        } else {
+            self.scrollToVisible(targetRect)
+        }
+    }
+
     // MARK: - Caret Morphology & Geometry
 
     public var caretMorphology: CursorMorphology {
@@ -777,8 +855,46 @@ open class VimMDTextView: NSTextView {
         return VimModeTheme.calculateCursorRect(for: caretMorphology, proposedRect: baseRect, cellWidth: cellWidth)
     }
 
+    private struct DrawnCursorState {
+        let rect: NSRect
+        let proposedRect: NSRect
+        let charIndex: Int?
+        let morphology: CursorMorphology
+    }
+
     public var lastDrawnCursorRect: NSRect?
+    private var lastDrawnCursorCharIndex: Int?
+    private var lastDrawnCursorMorphology: CursorMorphology?
+    private var lastDrawnCursorState: DrawnCursorState?
     private let tabularCellStack = TabularCellLayout.CellTextKitStack()
+
+    private func invalidatePreviousCursorRect() {
+        if let oldRect = lastDrawnCursorRect {
+            self.setNeedsDisplay(oldRect.insetBy(dx: -2, dy: -2))
+        }
+    }
+
+    private func clearDrawnCursorCharIndex() {
+        lastDrawnCursorCharIndex = nil
+        if let state = lastDrawnCursorState {
+            lastDrawnCursorState = DrawnCursorState(
+                rect: state.rect,
+                proposedRect: state.proposedRect,
+                charIndex: nil,
+                morphology: state.morphology
+            )
+        }
+    }
+
+    private func rectMatches(_ candidate: NSRect, target: NSRect) -> Bool {
+        let horizontalOverlap = candidate.minX <= target.maxX + 2.0 && target.minX <= candidate.maxX + 2.0
+        guard horizontalOverlap else { return false }
+        if abs(candidate.minY - target.minY) < 2.0 {
+            return true
+        }
+        // Handle underline/half-block cursor rects sitting at the base of a full-height line rect.
+        return target.minY <= candidate.minY + 2.0 && target.maxY >= candidate.maxY - 2.0
+    }
 
     public func fontAt(characterIndex: Int) -> NSFont {
         let fallbackFont = self.font ?? NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
@@ -915,11 +1031,9 @@ open class VimMDTextView: NSTextView {
     public func updateCaretAppearance() {
         let mode = session?.mode ?? VIM_MODE_NORMAL
         self.insertionPointColor = VimModeTheme.color(for: mode)
-        if let oldRect = lastDrawnCursorRect {
-            self.setNeedsDisplay(oldRect)
-        }
+        invalidatePreviousCursorRect()
         let newRect = self.currentCaretRect
-        self.setNeedsDisplay(newRect)
+        self.setNeedsDisplay(newRect.insetBy(dx: -2, dy: -2))
         self.updateInsertionPointStateAndRestartTimer(true)
     }
 
@@ -935,10 +1049,43 @@ open class VimMDTextView: NSTextView {
         let nsStr = self.string as NSString
         let hasValidChar = charIndex >= 0 && charIndex < nsStr.length
 
+        let targetRect: NSRect
+        let eraseCharIndex: Int?
+        let targetMorph: CursorMorphology?
+
+        if flag {
+            targetRect = cursorRect
+            eraseCharIndex = nil
+            targetMorph = morph
+        } else if let prev = lastDrawnCursorRect {
+            let matchesPrevRect = rectMatches(prev, target: rect)
+            let matchesPrevProposed: Bool = {
+                guard isTabularDocument, let state = lastDrawnCursorState, state.rect == prev else { return false }
+                return rectMatches(state.proposedRect, target: rect)
+            }()
+            guard matchesPrevRect || matchesPrevProposed else {
+                // Stale late erase after cursor moved and redrew elsewhere: do not erase the live
+                // cursor, do not slice a background stripe through old text, and preserve state.
+                return
+            }
+            targetRect = prev
+            if let state = lastDrawnCursorState, state.rect == prev {
+                eraseCharIndex = state.charIndex
+                targetMorph = state.morphology
+            } else {
+                eraseCharIndex = lastDrawnCursorCharIndex
+                targetMorph = lastDrawnCursorMorphology ?? morph
+            }
+        } else {
+            targetRect = cursorRect
+            eraseCharIndex = hasValidChar ? charIndex : nil
+            targetMorph = morph
+        }
+
         var isHeaderRow = false
         var clipCellRect: NSRect?
         if isTabularDocument {
-            let probe = NSPoint(x: cursorRect.midX, y: cursorRect.midY)
+            let probe = NSPoint(x: targetRect.midX, y: targetRect.midY)
             if let rIdx = rowIndex(at: probe, clamped: true),
                let rRect = rowRect(for: rIdx) {
                 isHeaderRow = (rIdx == 0)
@@ -956,44 +1103,66 @@ open class VimMDTextView: NSTextView {
 
         if flag {
             modeColor.setFill()
-            cursorRect.fill()
+            targetRect.fill()
         } else {
             self.backgroundColor.setFill()
-            cursorRect.fill()
+            targetRect.fill()
             if isHeaderRow {
                 TabularSyntaxResolver.headerBackgroundColor.setFill()
-                cursorRect.fill()
+                targetRect.fill()
             }
         }
 
         // Only draw character inside a block cursor (inverted when on, restored when off).
         // Never draw characters inside the 2pt vertical bar or underline, or for hidden tabular delimiters.
-        if morph == .block && hasValidChar {
-            let charRange = nsStr.rangeOfComposedCharacterSequence(at: charIndex)
-            let sub = nsStr.substring(with: charRange)
-            let isHiddenDelim = isTabularDocument && (sub == (isTSV ? "\t" : ","))
-            if !isHiddenDelim && !sub.contains("\n") && !sub.contains("\r") && !sub.trimmingCharacters(in: .whitespaces).isEmpty {
-                let effectiveFont = fontAt(characterIndex: charIndex)
-                let storedFgColor: NSColor? = {
-                    guard let storage = self.textStorage, charIndex < storage.length else { return nil }
-                    return storage.attribute(.foregroundColor, at: charIndex, effectiveRange: nil) as? NSColor
-                }()
-                let fgColor = flag ? NSColor.textBackgroundColor : (storedFgColor ?? self.textColor ?? NSColor.textColor)
-                let attr: [NSAttributedString.Key: Any] = [
-                    .font: effectiveFont,
-                    .foregroundColor: fgColor
-                ]
-                let strSize = (sub as NSString).size(withAttributes: attr)
-                let textY = cursorRect.origin.y + max(0, (cursorRect.height - strSize.height) / 2.0)
-                (sub as NSString).draw(at: NSPoint(x: cursorRect.origin.x, y: textY), withAttributes: attr)
+        if targetMorph == .block {
+            let drawIndex = flag ? charIndex : eraseCharIndex
+            if let idx = drawIndex, idx >= 0 && idx < nsStr.length {
+                let charRange = nsStr.rangeOfComposedCharacterSequence(at: idx)
+                let sub = nsStr.substring(with: charRange)
+                let isHiddenDelim = isTabularDocument && (sub == (isTSV ? "\t" : ","))
+                if !isHiddenDelim && !sub.contains("\n") && !sub.contains("\r") && !sub.trimmingCharacters(in: .whitespaces).isEmpty {
+                    let effectiveFont = fontAt(characterIndex: idx)
+                    let fgColor: NSColor
+                    if flag {
+                        fgColor = NSColor.textBackgroundColor
+                    } else {
+                        let storedFgColor: NSColor? = {
+                            guard let storage = self.textStorage, idx < storage.length else { return nil }
+                            return storage.attribute(.foregroundColor, at: idx, effectiveRange: nil) as? NSColor
+                        }()
+                        fgColor = storedFgColor ?? self.textColor ?? NSColor.textColor
+                    }
+                    let attr: [NSAttributedString.Key: Any] = [
+                        .font: effectiveFont,
+                        .foregroundColor: fgColor
+                    ]
+                    let strSize = (sub as NSString).size(withAttributes: attr)
+                    let textY = targetRect.origin.y + max(0, (targetRect.height - strSize.height) / 2.0)
+                    (sub as NSString).draw(at: NSPoint(x: targetRect.origin.x, y: textY), withAttributes: attr)
+                }
             }
         }
 
         NSGraphicsContext.restoreGraphicsState()
-        lastDrawnCursorRect = cursorRect
+        lastDrawnCursorRect = targetRect
+        if flag {
+            let drawnCharIndex = hasValidChar ? charIndex : nil
+            lastDrawnCursorCharIndex = drawnCharIndex
+            lastDrawnCursorMorphology = morph
+            lastDrawnCursorState = DrawnCursorState(
+                rect: targetRect,
+                proposedRect: rect,
+                charIndex: drawnCharIndex,
+                morphology: morph
+            )
+        }
     }
 
     override open func setSelectedRange(_ charRange: NSRange, affinity: NSSelectionAffinity, stillSelecting stillSelectingFlag: Bool) {
+        if charRange != self.selectedRange() {
+            invalidatePreviousCursorRect()
+        }
         super.setSelectedRange(charRange, affinity: affinity, stillSelecting: stillSelectingFlag)
         self.currentSelectedRange = charRange
     }
