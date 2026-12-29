@@ -1,112 +1,67 @@
-# Development Guidelines for vimmd
+# VimMD — Cold-Start Debugging Guide
 
-This project adheres strictly to **Agentic Orchestration**, **Test-Driven Development (TDD)**, **Modular Programming**, and **Atomic Commits**. All contributors and AI assistants working in this repository must follow these rules.
+No `Package.swift`, `pyproject.toml`, `package.json`, or `.github/` CI exists; builds and tests are driven by `Makefile` and `scripts/*.sh`.
 
----
+> Scoped C engine build/test rules belong in `Sources/CBridge/AGENTS.md` (with `Tests/CBridgeTests/cbridge_test.c`).
 
-## 1. Orchestration & Subagent Architecture
+## Quick Commands
 
-Because `vimmd` is a large, complex project, the primary assistant operates strictly as an **Orchestrator** to conserve its context window and ensure high-level architectural oversight.
+- **Prebuilt CBridge test (verified, 59/59 passed)**: `./build/cbridge_test`
+- **Single CBridge rebuild + run**: `clang -Wall -Wextra -Werror -I Sources/CBridge Tests/CBridgeTests/cbridge_test.c build/libCBridge.a -o build/cbridge_test && ./build/cbridge_test` `[VERIFY]`
+- **Single Engine test** (needs built `build/lib*.a` & `*.swiftmodule`): `swiftc -module-cache-path /tmp/clang-module-cache -I Sources/CBridge -I build -L build -lViews -lEngine -lCBridge Tests/EngineTests/<Name>Tests.swift -o build/<Name>Tests && ./build/<Name>Tests` `[VERIFY]`
+- **Single Views / App / DelimiterColor test**: same as above, linking `-lApp -lViews -lEngine -lCBridge` (path under `Tests/ViewsTests/`, `Tests/AppTests/`, or `Tests/DelimiterColorTests.swift`) `[VERIFY]`
+- **Full check**: `./scripts/test.sh` (or `make test`) — runs `scripts/build.sh`, then all C/Swift unit tests, `demo_trial`, `cuj_trial`, `SyntheticCUJSuite`, `*_ux_trial`/`markdown_ux_research`, and `StressTestSuite` `[VERIFY]`
+- **Stress benchmarks only**: `./scripts/stress_test.sh` `[VERIFY]`
+- **Typecheck**: no Makefile target; equivalent is `swiftc -typecheck -module-cache-path /tmp/clang-module-cache -I Sources/CBridge -I build Sources/<Layer>/*.swift` `[VERIFY]`
+- **Build app bundle**: `make app` (or `./scripts/build.sh` -> `build/VimMD.app`; pass `OPTIMIZE_SIZE=0` for unoptimized, unstripped debug build) `[VERIFY]`
+- **Seed stress fixtures / launch**: `swift -module-cache-path /tmp/clang-module-cache scripts/generate_edge_case_samples.swift` (writes `/tmp/vimmd_edge_cases/*.csv`); launch with `open build/VimMD.app` `[VERIFY]`
 
-### Delegation Rules
-- **Orchestrator Role**: The primary agent plans tasks, tracks milestones, coordinates workflows, and manages overall project state. The orchestrator must not write implementation code directly in the main conversation context.
-- **Subagent Coding**: All coding, refactoring, and test authoring must be delegated to dedicated coding subagents (`invoke_subagent`).
-- **Context Window Preservation**: Subagents execute isolated, focused coding cycles. Only high-level summaries, verification outcomes, and review sign-offs are returned to the orchestrator.
+`[VERIFY]` = skipped executing to avoid mutating `build/` during a concurrent build.
 
-### Adversarial Code Review Protocol
-- **Mandatory 2nd-Agent Review**: Before any code produced by a coding subagent is accepted, used, or committed, it **must** be reviewed by a separate, adversarial code review subagent.
-- **Adversarial Posture**: The review agent actively hunts for flaws, including:
-  - Missing or weak test assertions (violating TDD rigor).
-  - Subtle edge case bugs, off-by-one errors, and boundary condition failures.
-  - Architectural leakage, tight coupling, and SRP violations.
-  - Unsafe operations, performance bottlenecks, or non-deterministic behaviors.
-- **Sign-off Gate**: Implementation code is only merged or committed once the adversarial reviewer explicitly approves the changes. If issues are identified, the implementation must be sent back for revision before acceptance.
+## Routing Table
 
----
+| Symptom / Domain | Entry-point file & key symbol | Key dependency or gotcha |
+| --- | --- | --- |
+| Vim motions, operators, Ex commands, undo, paste | `Sources/CBridge/libvim_bridge.c` (`vim_context_feed_keys`, `vim_context_insert_text`, `vim_context_execute_ex`, `emit_line_delta`) | C engine is 1-based UTF-8 byte columns; `vim_context_serialize_buffer` is for saves only |
+| Engine-to-UI delta sync, yank/pasteboard, mode callbacks | `Sources/Engine/VimSession.swift` (`handleLineDelta`, `handleYank`, `insertText`, `feedKeys`, `executeEx`) | Owns `Unmanaged.passUnretained(self)` C trampoline; `deinit` clears callbacks before destroy |
+| Cursor offset drift on multibyte UTF-8 / emoji | `Sources/Engine/UnicodeCoordinateResolver.swift` (`DocumentCoordinateResolver` / `LineIndexTable`, `documentUtf16Offset`, `vimPosition`) | Must stay in sync with C line mutations via `updateLines` |
+| File malformation warnings on open | `Sources/Engine/DocumentDiagnosticEngine.swift` (`DocumentDiagnosticEngine.analyze`) | Invoked only in `VimMDDocument.read(from:ofType:)`, gated by `documentSyntaxType` |
+| Markdown concealment, bold/italic/code/fence styling | `Sources/Views/MarkdownSyntaxResolver.swift` (`MarkdownSyntaxResolver`, `renderSyntax`, `concealedRanges`, `extractDelimiters`) | Uses precompiled regexes with substring fast-path guards; `MarkdownTextLayoutFragment` has a non-TextKit2 stub |
+| Wrapped lines fail to reflow on resize/zoom/unwrap | `Sources/Views/VimMDTextView.swift` (`applyWrapLinesSetting`, `availableContentWidth`, `updateFrameForUnwrappedLines`) | Divides clip/ruler widths by `sv.magnification`; also triggered from `LineNumberRulerView.updateThickness` and `VimMDDocument.applyMagnificationScale` |
+| CSV/TSV multiline quotes or wrong column widths | `Sources/Views/TabularSyntaxResolver.swift` (`parseRecordRanges`, `calculateColumnWidths`, `renderTabularSyntax`) | Quotes/CRLF respected only when `!isTSV`; mutations must call `invalidateColumnWidthsCache` |
+| Spreadsheet cell wrap clipping, row height, caret box | `Sources/Views/TabularCellLayout.swift` (`TabularLayoutManager`, `TabularCellLayout.computeRowMetrics`, `CellTextKitStack`, `drawCell`) | Custom drawing bypasses default `NSTextView` glyph/background passes when `usesCustomTabularCellRendering` |
+| Row 1/2 hidden behind header ruler or viewport jump | `Sources/Views/VimMDTextView.swift` (`pinViewportToTopLeft`, `keepTopRowVisibleIfNeeded`, `verticalRulerOffset`, `horizontalRulerOffset`) | With rulers visible, origin is `(-verticalRulerThickness, -horizontalRulerThickness)`, not `(0, 0)` |
+| Column letters missing, slow scroll, or formatting bar appears | `Sources/Views/ColumnLetterRulerView.swift` (`drawHashMarksAndLabels`, `addSubview`, `accessoryView`, `uiScale`) | Overrides `addSubview` to discard AppKit accessories; single-pass `runningStartX` avoids `O(N^2)` `columnRect` loop |
+| Frozen header/column drawing or gutter badges | `Sources/Views/VimMDTextView.swift` (`drawFrozenPanes`, `drawTabularCells`), `Sources/Views/LineNumberRulerView.swift` (`tabularRowRect`, `activeRowBadgeRect`), `Sources/Views/VimModeTheme.swift` (`VimModeTheme`) | Gutter thickness resizes trigger wrap reflow for non-tabular docs |
+| Delimiter color picker not persisting or updating | `Sources/Views/DelimiterColorManager.swift` (`DelimiterColorManager.shared`, `userDefaultsKey`, `didChangeNotification`) | In-memory `cachedColor` requires `invalidateCache()` when `UserDefaults` changes externally |
+| App quits on cancel, file picker fails, or Finder won't open file | `Sources/App/AppDelegate.swift` (`hasOpenedDocument`, `applicationShouldTerminateAfterLastWindowClosed`), `Sources/App/VimMDDocument.swift` (`@objc(VimMDDocument)`, `read(from:ofType:)`, `syntaxType`) | `Sources/App/main.swift` references `NSStringFromClass(VimMDDocument.self)` and `scripts/build.sh` uses `-force_load build/libApp.a` |
+| Save/reload/quit Ex actions (`:w`, `:q`, `:e!`) | `Sources/App/VimMDDocument.swift` (`handleSystemAction`, `data(ofType:)`, `configureWrapLinesPolicy`) | `configureWrapLinesPolicy` forces `wrapLines` and `wrapTableCells` to `true` on tabular docs |
 
-## 2. Test-Driven Development (TDD)
+## Diagnostics
 
-All functionality and bug fixes must be driven by tests. Do not write production code without a failing test first.
+- **Logs**: Only three `NSLog` sites exist, all in `Sources/App/VimMDDocument.swift` (`handleSystemAction` save/reload failures); view via macOS Console / `log stream --process VimMD`. CBridge and Views do not log.
+- **Env vars**: Runtime requires none. Build uses `OPTIMIZE_SIZE` (default `1` in `Makefile` and `scripts/build.sh`).
+- **Persisted prefs (`UserDefaults`)**: `VimMDAppearancePreference`, `VimMDWrapLinesPreference`, `VimMDDelimiterColorKey`.
+- **Silent failures**:
+  - `VimMDDocument.read(from:ofType:)` uses lossy `String(decoding:as:UTF8.self)` fallback — invalid UTF-8 opens silently with replacement chars.
+  - `VimMDDocument.data(ofType:)` returns empty `Data()` if `session == nil`.
+  - `VimMDTextView.applyDelta` silently skips buffer replacement if `targetRange` exceeds `textStorage.length` (no assertion/log).
+  - `ColumnLetterRulerView.addSubview` silently discards every subview.
+  - `VimMDDocument.applyMagnificationScale` returns early when `isApplyingMagnification` is true.
 
-### The Red-Green-Refactor Cycle
-1. **RED**: Write a failing unit or integration test that defines the expected behavior, edge case, or bug reproduction.
-   - Run the test suite to confirm the test fails for the expected reason.
-2. **GREEN**: Write the minimal implementation necessary to make the failing test pass.
-   - Avoid implementing unneeded abstractions or speculative features at this stage.
-3. **REFACTOR**: Clean up the implementation and tests without changing observable behavior.
-   - Improve readability, reduce duplication, and ensure architectural boundaries are respected.
-   - Re-run all tests after refactoring to ensure green status.
+## Invariants / Do-Not-Break
 
-### Testing Standards
-- **Hermetic & Deterministic**: Tests must run without network dependencies, non-deterministic timers, or unmocked external environment side effects.
-- **Fast Feedback**: Unit tests must execute quickly. Keep heavy I/O and process orchestration isolated in dedicated integration test suites.
-- **Edge Cases & Failure Modes**: Write tests for boundaries, nil/null inputs, empty states, error propagation, and malformed inputs.
-- **Bug Fix Protocol**: Every bug report must begin with a reproduction test demonstrating the defect before any code changes are made.
+- **Generated outputs**: `build/VimMD.app` (including `Info.plist` and `AppIcon.icns` generated by `scripts/generate_app_icon.swift`), `build/lib*.a`, and `build/*.swiftmodule` are generated by `scripts/build.sh`. Do not hand-edit `Info.plist` inside `build/`.
+- **ObjC symbol retention**: Keep `@objc(VimMDDocument)` in `Sources/App/VimMDDocument.swift`, `_ = NSStringFromClass(VimMDDocument.self)` in `Sources/App/main.swift`, and `-Xlinker -force_load -Xlinker build/libApp.a` in `scripts/build.sh` so `NSDocumentController` finds the class under `-dead_strip`.
+- **Module build order**: `CBridge` -> `Engine` -> `Views` -> `App` (`Makefile` enforces strict layer dependencies; `CBridge` compiles with `-Wall -Wextra -Werror`).
+- **Cache invalidation**: Any tabular mutation or `customColumnWidths` change must go through `invalidateColumnWidthsCache()` (which cascades to `invalidateRecordRangesCache()` and clears `cachedRowMetrics`).
+- **Coordinate contract**: CBridge speaks 1-based `(line, byteCol)` UTF-8; AppKit/`NSTextStorage` speaks 0-based UTF-16 `NSRange`. Always convert via `DocumentCoordinateResolver` (`LineIndexTable`).
+- **Module cache**: All `swiftc` invocations pass `-module-cache-path /tmp/clang-module-cache`.
 
----
+## Tribal Knowledge / Gotchas
 
-## 3. Modular Programming
-
-Code must be composed of small, focused, loosely coupled modules with clear boundaries and well-defined contracts.
-
-### Architectural Principles
-- **Single Responsibility Principle (SRP)**: Each module, package, or class must have one reason to change and encapsulate a single piece of domain logic.
-- **Explicit Interfaces & Contracts**: Expose clean public APIs. Depend on interfaces/abstractions rather than concrete implementations to ease testability and swapping components.
-- **Separation of Concerns**:
-  - Keep domain logic, data models, parser/formatting logic, and platform/CLI/UI integration isolated in separate layers/packages.
-  - Core domain logic must have zero dependencies on CLI parsers, terminal wrappers, or I/O adapters.
-- **Minimizing Shared & Global State**: Avoid global mutable variables, singletons, or implicit state. Pass dependencies explicitly via dependency injection or constructor parameters.
-- **Small File Footprint**: Avoid monolithic files ("god files"). Split modules once they take on multiple responsibilities or grow beyond cohesive scope.
-
----
-
-## 4. Atomic Commits
-
-Git commits must be granular, focused, and self-contained units of work.
-
-### Rules of Atomic Commits
-1. **Single Logical Change**: A commit does one thing and one thing only. Do not mix unrelated changes (e.g., refactoring existing code, formatting, and adding a new feature must each be separate commits).
-2. **Green Build at Every Commit**: Every commit must be functionally complete, compile cleanly, and pass all existing and new tests. Broken intermediate states should never be committed.
-3. **Separate Behavior from Refactoring**:
-   - First commit: Refactor code to prepare for a change (tests stay green).
-   - Second commit: Add the new behavior or feature (with tests).
-4. **No "WIP" or Catch-All Commits**: Avoid mega-commits like `fix stuff`, `wip`, or `misc updates`. If a feature is large, break it down into sequential, reviewable atomic steps.
-
-### Commit Message Convention
-Follow the [Conventional Commits](https://www.conventionalcommits.org/) specification:
-
-```
-<type>(<optional scope>): <short description in imperative mood>
-
-[optional body explaining motivation and context]
-
-[optional footer(s)]
-```
-
-#### Types:
-- `test`: Adding or correcting tests (no production code changes).
-- `feat`: Adding a new user-facing or public capability.
-- `fix`: Fixing a bug.
-- `refactor`: Code changes that neither fix a bug nor add a feature.
-- `chore`: Build scripts, tooling, dependencies, or configuration changes.
-- `docs`: Documentation updates only.
-- `perf`: Code changes improving performance.
-
-#### Examples:
-- `test(parser): add test cases for nested markdown task lists`
-- `feat(parser): support nested task list items`
-- `refactor(render): extract color theme resolution to theme provider`
-- `fix(cursor): prevent out-of-bounds column navigation on blank lines`
-
----
-
-## 5. Definition of Done (DoD) Checklist
-
-Before submitting code or closing a task, verify:
-- [ ] Task executed via dedicated coding subagent to protect orchestrator context.
-- [ ] Tests written first and verified failing before implementation (TDD).
-- [ ] Minimal implementation made all tests pass.
-- [ ] Code refactored for clarity and modularity.
-- [ ] Adversarial 2nd-agent code review conducted and passed with explicit sign-off.
-- [ ] Full test suite and linters pass cleanly.
-- [ ] Changes broken down into atomic, well-described commits.
+- **Large paste pinwheel hang**: Feeding large pasted text character-by-character through `vim_context_feed_keys` stalls the main thread; bulk insert must use batched `vim_context_insert_text` and reserve string capacity in `applyDelta` (over 100 lines).
+- **Row 1/2 ruler occlusion**: AppKit positions the horizontal ruler above the document using negative `clip.bounds.origin.y` (`-horizontalRulerThickness`); clamping scroll origin to `0` hides Row 1 under `ColumnLetterRulerView`.
+- **Wide CSV `O(N^2)` hang**: Calling `columnRect(for:)` inside `ColumnLetterRulerView.drawHashMarksAndLabels` hung on 115+ columns; keep the single-pass `runningStartX` accumulator and `cachedColumnWidths`.
+- **Open-line delta off-by-one**: `o`/`O` in `libvim_bridge.c` must call `emit_line_delta(ctx, orig_line, 1, 2)` (replacing the original line with two), not `(cursor.line, 0, 1)`.
+- **Unintentional app exit / missing file types**: `applicationShouldTerminateAfterLastWindowClosed` must gate on `hasOpenedDocument` so canceling the launch file dialog does not quit immediately; supported extensions live inline in `scripts/build.sh`'s `CFBundleTypeExtensions`.
