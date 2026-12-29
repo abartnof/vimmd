@@ -635,6 +635,122 @@ func testTabularDrawInsertionPointOffDoesNotEraseWrongCell() throws {
     }
 }
 
+func testHeadingBlockCursorGlyphBaselineMatchesLine() throws {
+    let md = "## Dealing with Missing Data\nnext line"
+    let textView = VimMDTextView(frame: NSRect(x: 0, y: 0, width: 400, height: 100))
+    let session = VimSession(initialText: md)
+    textView.session = session
+    textView.documentSyntaxType = .markdown
+    textView.updateSyntaxStyling(force: true)
+
+    guard let lm = textView.layoutManager, let tc = textView.textContainer else {
+        throw NSError(domain: "ThemeTests", code: 80, userInfo: [NSLocalizedDescriptionKey: "Missing layout manager or text container"])
+    }
+    lm.ensureLayout(for: tc)
+
+    let ns = md as NSString
+    let dataRange = ns.range(of: "Data")
+    let firstAIdx = dataRange.location + 1
+    let lastAIdx = dataRange.location + 3
+
+    // Place caret on the trailing 'a' of "Data" in Normal mode (block cursor).
+    textView.setSelectedRange(NSRange(location: lastAIdx, length: 0))
+
+    let firstAGlyph = lm.glyphIndexForCharacter(at: firstAIdx)
+    let firstABox = lm.boundingRect(forGlyphRange: NSRange(location: firstAGlyph, length: 1), in: tc)
+        .offsetBy(dx: textView.textContainerInset.width, dy: textView.textContainerInset.height)
+
+    let lastAGlyph = lm.glyphIndexForCharacter(at: lastAIdx)
+    let lastALineRect = lm.lineFragmentRect(forGlyphAt: lastAGlyph, effectiveRange: nil)
+    let lastALoc = lm.location(forGlyphAt: lastAGlyph)
+    let proposedRect = NSRect(
+        x: lastALoc.x + textView.textContainerInset.width,
+        y: lastALineRect.origin.y + textView.textContainerInset.height,
+        width: 2.0,
+        height: lastALineRect.height
+    )
+    let lastABox = lm.boundingRect(forGlyphRange: NSRange(location: lastAGlyph, length: 1), in: tc)
+        .offsetBy(dx: textView.textContainerInset.width, dy: textView.textContainerInset.height)
+
+    let rep = NSBitmapImageRep(
+        bitmapDataPlanes: nil,
+        pixelsWide: 400,
+        pixelsHigh: 100,
+        bitsPerSample: 8,
+        samplesPerPixel: 4,
+        hasAlpha: true,
+        isPlanar: false,
+        colorSpaceName: .deviceRGB,
+        bytesPerRow: 0,
+        bitsPerPixel: 0
+    )!
+    let ctx = NSGraphicsContext(bitmapImageRep: rep)!
+    let flippedCtx = NSGraphicsContext(cgContext: ctx.cgContext, flipped: true)
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = flippedCtx
+    let cg = ctx.cgContext
+    cg.translateBy(x: 0, y: 100)
+    cg.scaleBy(x: 1, y: -1)
+
+    textView.backgroundColor.setFill()
+    NSRect(x: 0, y: 0, width: 400, height: 100).fill()
+    lm.drawGlyphs(forGlyphRange: lm.glyphRange(for: tc), at: NSPoint(x: textView.textContainerInset.width, y: textView.textContainerInset.height))
+    textView.drawInsertionPoint(in: proposedRect, color: VimModeTheme.color(for: VIM_MODE_NORMAL), turnedOn: true)
+    NSGraphicsContext.restoreGraphicsState()
+
+    guard let cursorRect = textView.lastDrawnCursorRect else {
+        throw NSError(domain: "ThemeTests", code: 84, userInfo: [NSLocalizedDescriptionKey: "Missing lastDrawnCursorRect"])
+    }
+
+    // Measure vertical span of the first 'a' (dark ink on white) and the trailing 'a'
+    // (bright inverted ink strictly inside the gray block cursor box).
+    // Note: rep.colorAt uses top-left pixel coordinates matching our flipped draw.
+    func inkVerticalBounds(in xRange: Range<Int>, yRange: Range<Int>, matchWhite: Bool) -> (minY: Int, maxY: Int)? {
+        var minY = Int.max
+        var maxY = Int.min
+        for y in yRange {
+            for x in xRange {
+                guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
+                let lum = 0.299 * c.redComponent + 0.587 * c.greenComponent + 0.114 * c.blueComponent
+                let isGlyph = matchWhite ? (lum > 0.85) : (lum < 0.45)
+                if isGlyph {
+                    if y < minY { minY = y }
+                    if y > maxY { maxY = y }
+                }
+            }
+        }
+        return minY <= maxY ? (minY, maxY) : nil
+    }
+
+    let yStart = max(0, Int(floor(cursorRect.minY)))
+    let yEnd = min(100, Int(ceil(cursorRect.maxY)))
+
+    guard let firstABounds = inkVerticalBounds(
+        in: Int(floor(firstABox.minX))..<Int(ceil(firstABox.maxX)),
+        yRange: yStart..<yEnd,
+        matchWhite: false
+    ) else {
+        throw NSError(domain: "ThemeTests", code: 81, userInfo: [NSLocalizedDescriptionKey: "Could not locate first 'a' glyph pixels"])
+    }
+
+    guard let lastABounds = inkVerticalBounds(
+        in: Int(floor(lastABox.minX))..<Int(ceil(lastABox.maxX)),
+        yRange: yStart..<yEnd,
+        matchWhite: true
+    ) else {
+        throw NSError(domain: "ThemeTests", code: 82, userInfo: [NSLocalizedDescriptionKey: "Could not locate inverted trailing 'a' glyph pixels inside block cursor"])
+    }
+
+    // Both 'a' glyphs must share the exact same top and bottom baseline (<= 1px tolerance).
+    guard abs(firstABounds.minY - lastABounds.minY) <= 1 && abs(firstABounds.maxY - lastABounds.maxY) <= 1 else {
+        throw NSError(
+            domain: "ThemeTests",
+            code: 83,
+            userInfo: [NSLocalizedDescriptionKey: "Trailing 'a' baseline mismatch: first 'a' y=\(firstABounds.minY)..\(firstABounds.maxY), cursor 'a' y=\(lastABounds.minY)..\(lastABounds.maxY)"]
+        )
+    }
+}
+
 print("=== Cursor Morphology & Mode Theme Unit Tests ===")
 var total = 0
 var passed = 0
@@ -652,7 +768,8 @@ let tests: [(String, () throws -> Void)] = [
     ("testHeadingFontSizeCaretScaling", testHeadingFontSizeCaretScaling),
     ("testStaleBlockCursorInvalidatedOnMoveAndSelectionChange", testStaleBlockCursorInvalidatedOnMoveAndSelectionChange),
     ("testDrawInsertionPointOffErasesFullPreviousBlockAndRestoresDelimiterColor", testDrawInsertionPointOffErasesFullPreviousBlockAndRestoresDelimiterColor),
-    ("testTabularDrawInsertionPointOffDoesNotEraseWrongCell", testTabularDrawInsertionPointOffDoesNotEraseWrongCell)
+    ("testTabularDrawInsertionPointOffDoesNotEraseWrongCell", testTabularDrawInsertionPointOffDoesNotEraseWrongCell),
+    ("testHeadingBlockCursorGlyphBaselineMatchesLine", testHeadingBlockCursorGlyphBaselineMatchesLine)
 ]
 
 for (name, test) in tests {

@@ -1137,8 +1137,22 @@ open class VimMDTextView: NSTextView {
                         .font: effectiveFont,
                         .foregroundColor: fgColor
                     ]
-                    let strSize = (sub as NSString).size(withAttributes: attr)
-                    let textY = targetRect.origin.y + max(0, (targetRect.height - strSize.height) / 2.0)
+                    let textY: CGFloat
+                    if !isTabularDocument, let lm = self.layoutManager {
+                        let glyphIndex = lm.glyphIndexForCharacter(at: idx)
+                        if glyphIndex < lm.numberOfGlyphs {
+                            let lineRect = lm.lineFragmentRect(forGlyphAt: glyphIndex, effectiveRange: nil)
+                            let glyphLoc = lm.location(forGlyphAt: glyphIndex)
+                            let baselineY = lineRect.origin.y + glyphLoc.y + textContainerInset.height
+                            textY = baselineY - lm.defaultBaselineOffset(for: effectiveFont)
+                        } else {
+                            let strSize = (sub as NSString).size(withAttributes: attr)
+                            textY = targetRect.origin.y + max(0, (targetRect.height - strSize.height) / 2.0)
+                        }
+                    } else {
+                        let strSize = (sub as NSString).size(withAttributes: attr)
+                        textY = targetRect.origin.y + max(0, (targetRect.height - strSize.height) / 2.0)
+                    }
                     (sub as NSString).draw(at: NSPoint(x: targetRect.origin.x, y: textY), withAttributes: attr)
                 }
             }
