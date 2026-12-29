@@ -741,9 +741,11 @@ open class VimMDDocument: NSDocument {
             self?.updateStatusDisplay()
         }
         tv.onModeChanged = { [weak self] _ in
+            self?.syncDirtyState()
             self?.updateStatusDisplay()
         }
         tv.onStatusChanged = { [weak self] in
+            self?.syncDirtyState()
             self?.updateStatusDisplay()
         }
         tv.onSearchNavigated = { [weak self] msg in
@@ -752,14 +754,6 @@ open class VimMDDocument: NSDocument {
         tv.onCommandCancelled = { [weak self] in
             self?.currentStatusMessage = ""
             self?.isCurrentStatusMessageWarning = false
-            self?.updateStatusDisplay()
-        }
-        self.session?.onModeChanged = { [weak self] _ in
-            self?.syncDirtyState()
-            self?.updateStatusDisplay()
-        }
-        self.session?.onStatusChanged = { [weak self] in
-            self?.syncDirtyState()
             self?.updateStatusDisplay()
         }
 

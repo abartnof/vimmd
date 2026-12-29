@@ -696,6 +696,51 @@ func testDocumentTabularSyntaxIntegration() throws {
     }
 }
 
+func testDocumentModalTransitionUpdatesModifierStyling() throws {
+    DelimiterColorManager.shared.resetToDefault()
+    defer { DelimiterColorManager.shared.resetToDefault() }
+
+    let tempDir = FileManager.default.temporaryDirectory
+    let fileURL = tempDir.appendingPathComponent("modal_style_\(UUID().uuidString).md")
+    let content = "# Heading\n- bullet item"
+    try content.write(to: fileURL, atomically: true, encoding: .utf8)
+    defer { try? FileManager.default.removeItem(at: fileURL) }
+
+    let doc = try VimMDDocument(contentsOf: fileURL, ofType: "net.daringfireball.markdown")
+    doc.makeWindowControllers()
+
+    guard let tv = doc.textView, let storage = tv.textStorage else {
+        throw NSError(domain: "AppTests", code: 1, userInfo: [NSLocalizedDescriptionKey: "textView or textStorage nil"])
+    }
+    let nsContent = content as NSString
+
+    let hNormal = storage.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
+    let bNormal = storage.attribute(.foregroundColor, at: nsContent.range(of: "- ").location, effectiveRange: nil) as? NSColor
+    guard hNormal == NSColor.tertiaryLabelColor && bNormal == NSColor.tertiaryLabelColor else {
+        throw NSError(domain: "AppTests", code: 2, userInfo: [NSLocalizedDescriptionKey: "Expected dimmed delimiters in Normal mode, got \(String(describing: hNormal)) / \(String(describing: bNormal))"])
+    }
+
+    doc.session?.feedKeys("A")
+    let hInsert = storage.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
+    let bInsert = storage.attribute(.foregroundColor, at: nsContent.range(of: "- ").location, effectiveRange: nil) as? NSColor
+    guard hInsert == NSColor.labelColor && bInsert == NSColor.labelColor else {
+        throw NSError(domain: "AppTests", code: 3, userInfo: [NSLocalizedDescriptionKey: "Expected full-contrast labelColor delimiters in Insert mode, got \(String(describing: hInsert)) / \(String(describing: bInsert))"])
+    }
+
+    doc.session?.feedKeys("!")
+    guard doc.isDocumentEdited else {
+        throw NSError(domain: "AppTests", code: 4, userInfo: [NSLocalizedDescriptionKey: "Expected document dirty state to update after editing"])
+    }
+
+    doc.session?.feedKeys("\u{1b}")
+    let updatedNs = storage.string as NSString
+    let hAfter = storage.attribute(.foregroundColor, at: updatedNs.range(of: "# ").location, effectiveRange: nil) as? NSColor
+    let bAfter = storage.attribute(.foregroundColor, at: updatedNs.range(of: "- ").location, effectiveRange: nil) as? NSColor
+    guard hAfter == NSColor.tertiaryLabelColor && bAfter == NSColor.tertiaryLabelColor else {
+        throw NSError(domain: "AppTests", code: 5, userInfo: [NSLocalizedDescriptionKey: "Expected dimmed delimiters after exiting Insert mode, got \(String(describing: hAfter)) / \(String(describing: bAfter))"])
+    }
+}
+
 print("=== App Unit Tests ===")
 var total = 0
 var passed = 0
@@ -724,7 +769,8 @@ let tests: [(String, () throws -> Void)] = [
     ("testShowStatusMessageMethod", testShowStatusMessageMethod),
     ("testDocumentScrollViewDynamicHeightAndScroller", testDocumentScrollViewDynamicHeightAndScroller),
     ("testDocumentLineNumberRulerConfiguration", testDocumentLineNumberRulerConfiguration),
-    ("testDocumentTabularSyntaxIntegration", testDocumentTabularSyntaxIntegration)
+    ("testDocumentTabularSyntaxIntegration", testDocumentTabularSyntaxIntegration),
+    ("testDocumentModalTransitionUpdatesModifierStyling", testDocumentModalTransitionUpdatesModifierStyling)
 ]
 
 for (name, test) in tests {

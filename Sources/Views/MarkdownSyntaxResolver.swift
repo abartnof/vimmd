@@ -28,6 +28,10 @@ public struct MarkdownSyntaxResolver {
     public static let codeRegex = try! NSRegularExpression(pattern: "`([^`]+)`")
     public static let strikeRegex = try! NSRegularExpression(pattern: "~~([^~]+)~~")
     public static let linkRegex = try! NSRegularExpression(pattern: "\\[(.*?)\\]\\((.*?)\\)")
+    public static let unorderedListRegex = try! NSRegularExpression(pattern: "^([ \\t]*[-*+][ \\t]+)")
+    public static let orderedListRegex = try! NSRegularExpression(pattern: "^([ \\t]*\\d+[.)][ \\t]+)")
+    public static let blockquoteRegex = try! NSRegularExpression(pattern: "^([ \\t]*(?:>[ \\t]*)+)")
+    public static let horizontalRuleRegex = try! NSRegularExpression(pattern: "^[ \\t]*([-*_])(?:[ \\t]*\\1){2,}[ \\t]*$")
 
     public init() {}
 
@@ -196,6 +200,7 @@ public struct MarkdownSyntaxResolver {
         let monoFont = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
         let codeFont = monoFont
         let delimiterColor = DelimiterColorManager.shared.delimiterColor
+        let modifierColor = isInsertMode ? defaultTextColor : delimiterColor
 
         var inFrontmatter = false
         var inCodeBlock = false
@@ -246,14 +251,23 @@ public struct MarkdownSyntaxResolver {
                     .foregroundColor: defaultTextColor
                 ], range: lineRange)
 
-                // Subtly dim delimiter pipe characters
+                // Subtly dim delimiter pipe characters in Normal mode; full contrast in Insert mode
                 let nsLine = lineString as NSString
                 for i in 0..<nsLine.length {
                     if nsLine.character(at: i) == 124 { // ASCII for '|'
                         let pipeRange = NSRange(location: lineRange.location + i, length: 1)
-                        textStorage.addAttribute(.foregroundColor, value: delimiterColor, range: pipeRange)
+                        textStorage.addAttribute(.foregroundColor, value: modifierColor, range: pipeRange)
                     }
                 }
+                continue
+            }
+
+            // Check for Horizontal Rule / Thematic Break (outside frontmatter & fenced code blocks)
+            if isHorizontalRule(trimmed) {
+                textStorage.setAttributes([
+                    .font: defaultFont,
+                    .foregroundColor: modifierColor
+                ], range: lineRange)
                 continue
             }
 
@@ -286,9 +300,9 @@ public struct MarkdownSyntaxResolver {
                 lineFont = hFont
                 textStorage.addAttribute(.font, value: hFont, range: lineRange)
 
-                // Header delimiter styling (muted/concealed)
+                // Header delimiter styling (dimmed in Normal mode, full contrast in Insert mode)
                 let delimRange = NSRange(location: lineRange.location + hMatch.range(at: 1).location, length: hMatch.range(at: 1).length)
-                textStorage.addAttribute(.foregroundColor, value: delimiterColor, range: delimRange)
+                textStorage.addAttribute(.foregroundColor, value: modifierColor, range: delimRange)
 
                 // Paragraph style for header spacing and word wrapping
                 let pStyle = NSMutableParagraphStyle()
@@ -296,6 +310,38 @@ public struct MarkdownSyntaxResolver {
                 pStyle.paragraphSpacing = 3
                 pStyle.lineBreakMode = .byWordWrapping
                 textStorage.addAttribute(.paragraphStyle, value: pStyle, range: lineRange)
+            }
+
+            // 1b. Block-level leading markers (do not continue so inline spans still render)
+            if let firstNonSpace = trimmed.first {
+                if firstNonSpace == "-" || firstNonSpace == "*" || firstNonSpace == "+" {
+                    applyLeadingMarkerColor(
+                        modifierColor,
+                        regex: Self.unorderedListRegex,
+                        in: textStorage,
+                        lineString: lineString,
+                        lineLength: lineLength,
+                        lineLocation: lineRange.location
+                    )
+                } else if firstNonSpace.isASCII && firstNonSpace.isNumber {
+                    applyLeadingMarkerColor(
+                        modifierColor,
+                        regex: Self.orderedListRegex,
+                        in: textStorage,
+                        lineString: lineString,
+                        lineLength: lineLength,
+                        lineLocation: lineRange.location
+                    )
+                } else if firstNonSpace == ">" {
+                    applyLeadingMarkerColor(
+                        modifierColor,
+                        regex: Self.blockquoteRegex,
+                        in: textStorage,
+                        lineString: lineString,
+                        lineLength: lineLength,
+                        lineLocation: lineRange.location
+                    )
+                }
             }
 
             let hasAsteriskOrUnderscore = lineString.contains("*") || lineString.contains("_")
@@ -306,13 +352,7 @@ public struct MarkdownSyntaxResolver {
                 for m in Self.boldRegex.matches(in: lineString, range: NSRange(location: 0, length: lineLength)) {
                     let fullMatchRange = NSRange(location: lineRange.location + m.range.location, length: m.range.length)
                     textStorage.addAttribute(.font, value: boldFont, range: fullMatchRange)
-
-                    if m.range.length >= 4 {
-                        let openDelim = NSRange(location: fullMatchRange.location, length: 2)
-                        let closeDelim = NSRange(location: fullMatchRange.location + fullMatchRange.length - 2, length: 2)
-                        textStorage.addAttribute(.foregroundColor, value: delimiterColor, range: openDelim)
-                        textStorage.addAttribute(.foregroundColor, value: delimiterColor, range: closeDelim)
-                    }
+                    applySymmetricDelimiterColor(modifierColor, in: textStorage, matchRange: fullMatchRange, delimiterLength: 2)
                 }
             }
 
@@ -322,13 +362,7 @@ public struct MarkdownSyntaxResolver {
                 for m in Self.italicRegex.matches(in: lineString, range: NSRange(location: 0, length: lineLength)) {
                     let fullMatchRange = NSRange(location: lineRange.location + m.range.location, length: m.range.length)
                     textStorage.addAttribute(.font, value: italicFont, range: fullMatchRange)
-
-                    if m.range.length >= 2 {
-                        let openDelim = NSRange(location: fullMatchRange.location, length: 1)
-                        let closeDelim = NSRange(location: fullMatchRange.location + fullMatchRange.length - 1, length: 1)
-                        textStorage.addAttribute(.foregroundColor, value: delimiterColor, range: openDelim)
-                        textStorage.addAttribute(.foregroundColor, value: delimiterColor, range: closeDelim)
-                    }
+                    applySymmetricDelimiterColor(modifierColor, in: textStorage, matchRange: fullMatchRange, delimiterLength: 1)
                 }
             }
 
@@ -338,14 +372,8 @@ public struct MarkdownSyntaxResolver {
                     let fullMatchRange = NSRange(location: lineRange.location + m.range.location, length: m.range.length)
                     textStorage.addAttribute(.font, value: codeFont, range: fullMatchRange)
                     textStorage.addAttribute(.backgroundColor, value: NSColor.quaternaryLabelColor, range: fullMatchRange)
-                    textStorage.addAttribute(.foregroundColor, value: NSColor.labelColor, range: fullMatchRange)
-
-                    if m.range.length >= 2 {
-                        let openDelim = NSRange(location: fullMatchRange.location, length: 1)
-                        let closeDelim = NSRange(location: fullMatchRange.location + fullMatchRange.length - 1, length: 1)
-                        textStorage.addAttribute(.foregroundColor, value: delimiterColor, range: openDelim)
-                        textStorage.addAttribute(.foregroundColor, value: delimiterColor, range: closeDelim)
-                    }
+                    textStorage.addAttribute(.foregroundColor, value: defaultTextColor, range: fullMatchRange)
+                    applySymmetricDelimiterColor(modifierColor, in: textStorage, matchRange: fullMatchRange, delimiterLength: 1)
                 }
             }
 
@@ -359,11 +387,11 @@ public struct MarkdownSyntaxResolver {
                     textStorage.addAttribute(.foregroundColor, value: NSColor.linkColor, range: titleMatchRange)
                     textStorage.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, range: titleMatchRange)
 
-                    // Conceal / subtle style delimiters '[' and '](url)'
+                    // Style delimiters '[' and '](url)'
                     let openBracket = NSRange(location: fullMatchRange.location, length: 1)
                     let closeAndUrl = NSRange(location: titleMatchRange.location + titleMatchRange.length, length: fullMatchRange.length - (1 + titleLocalRange.length))
-                    textStorage.addAttribute(.foregroundColor, value: delimiterColor, range: openBracket)
-                    textStorage.addAttribute(.foregroundColor, value: delimiterColor, range: closeAndUrl)
+                    textStorage.addAttribute(.foregroundColor, value: modifierColor, range: openBracket)
+                    textStorage.addAttribute(.foregroundColor, value: modifierColor, range: closeAndUrl)
                 }
             }
 
@@ -372,15 +400,45 @@ public struct MarkdownSyntaxResolver {
                 for m in Self.strikeRegex.matches(in: lineString, range: NSRange(location: 0, length: lineLength)) {
                     let fullMatchRange = NSRange(location: lineRange.location + m.range.location, length: m.range.length)
                     textStorage.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: fullMatchRange)
-
-                    if m.range.length >= 4 {
-                        let openDelim = NSRange(location: fullMatchRange.location, length: 2)
-                        let closeDelim = NSRange(location: fullMatchRange.location + fullMatchRange.length - 2, length: 2)
-                        textStorage.addAttribute(.foregroundColor, value: delimiterColor, range: openDelim)
-                        textStorage.addAttribute(.foregroundColor, value: delimiterColor, range: closeDelim)
-                    }
+                    applySymmetricDelimiterColor(modifierColor, in: textStorage, matchRange: fullMatchRange, delimiterLength: 2)
                 }
             }
         }
+    }
+
+    private func isHorizontalRule(_ trimmed: String) -> Bool {
+        guard trimmed.count >= 3, let first = trimmed.first,
+              first == "-" || first == "*" || first == "_" else {
+            return false
+        }
+        let range = NSRange(location: 0, length: (trimmed as NSString).length)
+        return Self.horizontalRuleRegex.firstMatch(in: trimmed, range: range) != nil
+    }
+
+    private func applyLeadingMarkerColor(
+        _ color: NSColor,
+        regex: NSRegularExpression,
+        in textStorage: NSMutableAttributedString,
+        lineString: String,
+        lineLength: Int,
+        lineLocation: Int
+    ) {
+        guard let match = regex.firstMatch(in: lineString, range: NSRange(location: 0, length: lineLength)) else { return }
+        let localRange = match.range(at: 1)
+        let markerRange = NSRange(location: lineLocation + localRange.location, length: localRange.length)
+        textStorage.addAttribute(.foregroundColor, value: color, range: markerRange)
+    }
+
+    private func applySymmetricDelimiterColor(
+        _ color: NSColor,
+        in textStorage: NSMutableAttributedString,
+        matchRange: NSRange,
+        delimiterLength: Int
+    ) {
+        guard matchRange.length >= delimiterLength * 2 else { return }
+        let openDelim = NSRange(location: matchRange.location, length: delimiterLength)
+        let closeDelim = NSRange(location: matchRange.location + matchRange.length - delimiterLength, length: delimiterLength)
+        textStorage.addAttribute(.foregroundColor, value: color, range: openDelim)
+        textStorage.addAttribute(.foregroundColor, value: color, range: closeDelim)
     }
 }

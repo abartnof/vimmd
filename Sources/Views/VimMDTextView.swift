@@ -974,7 +974,11 @@ open class VimMDTextView: NSTextView {
             let isHiddenDelim = isTabularDocument && (sub == (isTSV ? "\t" : ","))
             if !isHiddenDelim && !sub.contains("\n") && !sub.contains("\r") && !sub.trimmingCharacters(in: .whitespaces).isEmpty {
                 let effectiveFont = fontAt(characterIndex: charIndex)
-                let fgColor = flag ? NSColor.textBackgroundColor : (self.textColor ?? NSColor.textColor)
+                let storedFgColor: NSColor? = {
+                    guard let storage = self.textStorage, charIndex < storage.length else { return nil }
+                    return storage.attribute(.foregroundColor, at: charIndex, effectiveRange: nil) as? NSColor
+                }()
+                let fgColor = flag ? NSColor.textBackgroundColor : (storedFgColor ?? self.textColor ?? NSColor.textColor)
                 let attr: [NSAttributedString.Key: Any] = [
                     .font: effectiveFont,
                     .foregroundColor: fgColor
