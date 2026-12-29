@@ -112,10 +112,10 @@ func testStreamingMultilineTextObject() throws {
 
     session.feedKeys("di{")
 
-    guard session.serializeBuffer() == "function run() {}" else {
-        throw NSError(domain: "EngineTests", code: 1, userInfo: [NSLocalizedDescriptionKey: "Expected function run() {}, got: \(session.serializeBuffer())"])
+    guard session.serializeBuffer() == "function run() {\n}" else {
+        throw NSError(domain: "EngineTests", code: 1, userInfo: [NSLocalizedDescriptionKey: "Expected function run() {\\n}, got: \(session.serializeBuffer())"])
     }
-    guard session.yankBuffer?.text == "\n    first();\n    second();\n" else {
+    guard session.yankBuffer?.text == "    first();\n    second();\n" else {
         throw NSError(domain: "EngineTests", code: 2, userInfo: [NSLocalizedDescriptionKey: "Unexpected multiline yankBuffer: \(String(describing: session.yankBuffer?.text))"])
     }
     guard deltaCount >= 1 else {

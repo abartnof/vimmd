@@ -198,16 +198,16 @@ func testSortCommandUndoRedoPipeline() throws {
 func testSortCommandErrorHandling() throws {
     let session = VimSession(initialText: "line 1\nline 2\nline 3")
 
-    // Invalid range start > end
+    // Reversed range start > end: headless Neovim handles it silently without raising E16
     session.executeEx("3,1sort")
-    guard let err1 = session.lastError, err1.contains("E16") else {
-        throw NSError(domain: "SortCommandTests", code: 1, userInfo: [NSLocalizedDescriptionKey: "Expected E16 for invalid range, got: \(session.lastError ?? "nil")"])
+    guard session.lastError == nil else {
+        throw NSError(domain: "SortCommandTests", code: 1, userInfo: [NSLocalizedDescriptionKey: "Expected no error for reversed range in headless Neovim, got: \(session.lastError ?? "nil")"])
     }
 
     // Malformed sort options
     session.executeEx("sort invalid")
-    guard let err2 = session.lastError, err2.contains("E492") else {
-        throw NSError(domain: "SortCommandTests", code: 2, userInfo: [NSLocalizedDescriptionKey: "Expected E492 for malformed sort command, got: \(session.lastError ?? "nil")"])
+    guard let err2 = session.lastError, err2.contains("E475") else {
+        throw NSError(domain: "SortCommandTests", code: 2, userInfo: [NSLocalizedDescriptionKey: "Expected E475 for malformed sort command, got: \(session.lastError ?? "nil")"])
     }
 }
 

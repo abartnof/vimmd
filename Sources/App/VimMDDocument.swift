@@ -519,6 +519,11 @@ open class VimMDDocument: NSDocument {
         self.init()
         self.fileType = typeName
         configureWrapLinesPolicy()
+        if isTabularDocument && self.session?.backend != .cbridge {
+            let s = VimSession(initialText: "", backend: .cbridge)
+            self.session = s
+            bindSessionSystemAction(s)
+        }
     }
 
     public convenience init(contentsOf url: URL, ofType typeName: String) throws {
@@ -583,7 +588,7 @@ open class VimMDDocument: NSDocument {
         self.fileType = typeName
         configureWrapLinesPolicy()
         let string = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
-        let newSession = VimSession(initialText: string)
+        let newSession = VimSession(initialText: string, backend: self.isTabularDocument ? .cbridge : .nvim)
         self.session = newSession
         bindSessionSystemAction(newSession)
         let syntax = self.documentSyntaxType
@@ -728,7 +733,7 @@ open class VimMDDocument: NSDocument {
         tv.textContainer?.widthTracksTextView = (self.wrapLines && !isTabularDocument)
 
         if self.session == nil {
-            let s = VimSession(initialText: "")
+            let s = VimSession(initialText: "", backend: self.isTabularDocument ? .cbridge : .nvim)
             self.session = s
             bindSessionSystemAction(s)
         }

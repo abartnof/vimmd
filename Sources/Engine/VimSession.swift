@@ -65,7 +65,14 @@ public enum VimMode: Equatable {
     }
 }
 
+public enum VimBackend: Equatable {
+    case nvim
+    case cbridge
+}
+
 public final class VimSession {
+    public let backend: VimBackend
+    private var nvimBackend: NvimEmbeddedBackend?
     private var context: VimContextRef?
 
     /// Closure callback invoked when granular line mutations are emitted by the Vim engine.
@@ -90,6 +97,9 @@ public final class VimSession {
     public var onStatusChanged: (() -> Void)?
 
     public var yankBuffer: (text: String, linewise: Bool)? {
+        if backend == .nvim {
+            return nvimBackend?.yankBuffer
+        }
         guard let ctx = context else { return nil }
         var linewise: Bool = false
         guard let cStr = vim_context_get_yank_buffer(ctx, &linewise) else { return nil }
@@ -97,6 +107,10 @@ public final class VimSession {
     }
 
     public func setYankBuffer(text: String, linewise: Bool) {
+        if backend == .nvim {
+            nvimBackend?.setYankBuffer(text: text, linewise: linewise)
+            return
+        }
         guard let ctx = context else { return }
         text.withCString { cStr in
             vim_context_set_yank_buffer(ctx, cStr, linewise)
@@ -127,26 +141,62 @@ public final class VimSession {
         onLineDelta?(Int32(startLine), Int32(deletedCount), newLines)
     }
 
-    public init(initialText: String) {
+    public init(initialText: String, backend: VimBackend = .nvim) {
+        self.backend = backend
         self.lineIndexTable = LineIndexTable(documentText: initialText)
-        self.context = initialText.withCString { cStr in
-            vim_context_create(cStr)
-        }
-        if let ctx = context {
-            vim_context_set_delta_callback(
-                ctx,
-                vimDeltaTrampoline,
-                Unmanaged.passUnretained(self).toOpaque()
-            )
-            vim_context_set_yank_callback(
-                ctx,
-                vimYankTrampoline,
-                Unmanaged.passUnretained(self).toOpaque()
-            )
+        switch backend {
+        case .nvim:
+            do {
+                let nvim = try NvimEmbeddedBackend(initialText: initialText)
+                nvim.onLineDelta = { [weak self] startLine, deletedCount, newLines in
+                    self?.handleLineDelta(startLine: startLine, deletedCount: deletedCount, newLines: newLines)
+                }
+                nvim.onYank = { [weak self] text, linewise in
+                    self?.handleYank(text: text, linewise: linewise)
+                }
+                nvim.onSystemAction = { [weak self] action in
+                    self?.onSystemAction?(action)
+                }
+                nvim.onModeChanged = { [weak self] newMode in
+                    self?.onModeChanged?(newMode)
+                }
+                nvim.onStatusChanged = { [weak self] in
+                    self?.onStatusChanged?()
+                }
+                self.nvimBackend = nvim
+            } catch {
+                NSLog("[VimSession] Failed to launch nvim --embed: %@", String(describing: error))
+                self.nvimBackend = nil
+            }
+        case .cbridge:
+            self.context = initialText.withCString { cStr in
+                vim_context_create(cStr)
+            }
+            if let ctx = context {
+                vim_context_set_delta_callback(
+                    ctx,
+                    vimDeltaTrampoline,
+                    Unmanaged.passUnretained(self).toOpaque()
+                )
+                vim_context_set_yank_callback(
+                    ctx,
+                    vimYankTrampoline,
+                    Unmanaged.passUnretained(self).toOpaque()
+                )
+            }
         }
     }
 
     deinit {
+        if let nvim = nvimBackend {
+            nvim.onLineDelta = nil
+            nvim.onYank = nil
+            nvim.onSystemAction = nil
+            nvim.onModeChanged = nil
+            nvim.onStatusChanged = nil
+            nvim.close()
+            nvimBackend = nil
+        }
         if let ctx = context {
             vim_context_set_delta_callback(ctx, nil, nil)
             vim_context_set_yank_callback(ctx, nil, nil)
@@ -156,10 +206,16 @@ public final class VimSession {
     }
 
     public var isValid: Bool {
-        return context != nil
+        switch backend {
+        case .nvim: return nvimBackend?.isValid ?? false
+        case .cbridge: return context != nil
+        }
     }
 
     public var mode: VimEngineMode {
+        if backend == .nvim {
+            return nvimBackend?.mode ?? VIM_MODE_NORMAL
+        }
         guard let ctx = context else { return VIM_MODE_NORMAL }
         return vim_context_get_mode(ctx)
     }
@@ -180,6 +236,9 @@ public final class VimSession {
     }
 
     public var commandLineBuffer: String {
+        if backend == .nvim {
+            return nvimBackend?.commandLineBuffer ?? ""
+        }
         guard let ctx = context else { return "" }
         if let ptr = vim_context_get_command_buffer(ctx) {
             return String(cString: ptr)
@@ -188,11 +247,18 @@ public final class VimSession {
     }
 
     public func setCursor(line: Int, byteCol: Int) {
+        if backend == .nvim {
+            nvimBackend?.setCursor(line: line, byteCol: byteCol)
+            return
+        }
         guard let ctx = context else { return }
         vim_context_set_cursor(ctx, Int32(line), Int32(byteCol))
     }
 
     public var cursor: VimBytePos {
+        if backend == .nvim {
+            return nvimBackend?.cursor ?? VimBytePos(line: 1, byteCol: 1)
+        }
         guard let ctx = context else { return VimBytePos(line: 1, byteCol: 1) }
         return vim_context_get_cursor(ctx)
     }
@@ -220,21 +286,34 @@ public final class VimSession {
     }
 
     public var commandCount: Int {
+        if backend == .nvim {
+            return nvimBackend?.commandCount ?? 0
+        }
         guard let ctx = context else { return 0 }
         return Int(vim_context_get_count_accumulator(ctx))
     }
 
     public func clearCommandCount() {
+        if backend == .nvim {
+            nvimBackend?.clearCommandCount()
+            return
+        }
         guard let ctx = context else { return }
         vim_context_clear_count_accumulator(ctx)
     }
 
     public var hasPendingCommand: Bool {
+        if backend == .nvim {
+            return nvimBackend?.hasPendingCommand ?? false
+        }
         guard let ctx = context else { return false }
         return vim_context_has_pending_command(ctx)
     }
 
     public var visualAnchor: VimBytePos {
+        if backend == .nvim {
+            return nvimBackend?.visualAnchor ?? VimBytePos(line: 1, byteCol: 1)
+        }
         guard let ctx = context else { return VimBytePos(line: 1, byteCol: 1) }
         return vim_context_get_visual_anchor(ctx)
     }
@@ -245,11 +324,17 @@ public final class VimSession {
     }
 
     public var isVisualLinewise: Bool {
+        if backend == .nvim {
+            return nvimBackend?.isVisualLinewise ?? false
+        }
         guard let ctx = context else { return false }
         return vim_context_is_visual_linewise(ctx)
     }
 
     public var isEmptyVisualSelection: Bool {
+        if backend == .nvim {
+            return nvimBackend?.isEmptyVisualSelection ?? false
+        }
         guard let ctx = context else { return false }
         return vim_context_is_empty_visual_selection(ctx)
     }
@@ -283,6 +368,9 @@ public final class VimSession {
     }
 
     public var lastSearchPattern: String? {
+        if backend == .nvim {
+            return nvimBackend?.lastSearchPattern
+        }
         guard let ctx = context else { return nil }
         guard let cStr = vim_context_get_last_search(ctx) else { return nil }
         let s = String(cString: cStr)
@@ -302,26 +390,42 @@ public final class VimSession {
     }
 
     public var shouldQuit: Bool {
+        if backend == .nvim {
+            return nvimBackend?.shouldQuit ?? false
+        }
         guard let ctx = context else { return false }
         return vim_context_should_quit(ctx)
     }
 
     public var isDirty: Bool {
+        if backend == .nvim {
+            return nvimBackend?.isDirty ?? false
+        }
         guard let ctx = context else { return false }
         return vim_context_is_dirty(ctx)
     }
 
     public var pendingAction: VimSystemAction {
+        if backend == .nvim {
+            return nvimBackend?.pendingAction ?? VIM_ACTION_NONE
+        }
         guard let ctx = context else { return VIM_ACTION_NONE }
         return vim_context_get_pending_action(ctx)
     }
 
     public func clearPendingAction() {
+        if backend == .nvim {
+            nvimBackend?.clearPendingAction()
+            return
+        }
         guard let ctx = context else { return }
         vim_context_clear_pending_action(ctx)
     }
 
     public var lastError: String? {
+        if backend == .nvim {
+            return nvimBackend?.lastError
+        }
         guard let ctx = context else { return nil }
         guard let cStr = vim_context_get_last_error(ctx) else { return nil }
         let str = String(cString: cStr)
@@ -352,6 +456,12 @@ public final class VimSession {
     }
 
     public func feedKeys(_ keys: String) {
+        if backend == .nvim {
+            guard let nvim = nvimBackend, nvim.isValid else { return }
+            syncPasteboardIfPasting(keys: keys)
+            nvim.feedKeys(keys)
+            return
+        }
         guard let ctx = context else { return }
         syncPasteboardIfPasting(keys: keys)
         let oldMode = mode
@@ -367,6 +477,10 @@ public final class VimSession {
     }
 
     public func insertText(_ text: String) {
+        if backend == .nvim {
+            nvimBackend?.insertText(text)
+            return
+        }
         guard let ctx = context else { return }
         let oldMode = mode
         text.withCString { cText in
@@ -381,6 +495,10 @@ public final class VimSession {
     }
 
     public func executeEx(_ command: String) {
+        if backend == .nvim {
+            nvimBackend?.executeEx(command)
+            return
+        }
         guard let ctx = context else { return }
         let oldMode = mode
         command.withCString { cCmd in
@@ -395,11 +513,18 @@ public final class VimSession {
     }
 
     public func clearDirty() {
+        if backend == .nvim {
+            nvimBackend?.clearDirty()
+            return
+        }
         guard let ctx = context else { return }
         vim_context_clear_dirty(ctx)
     }
 
     public func serializeBuffer() -> String {
+        if backend == .nvim {
+            return nvimBackend?.serializeBuffer() ?? ""
+        }
         guard let ctx = context else { return "" }
         var length: Int = 0
         guard let rawPtr = vim_context_serialize_buffer(ctx, &length) else {
@@ -410,16 +535,26 @@ public final class VimSession {
     }
 
     public var canUndo: Bool {
+        if backend == .nvim {
+            return nvimBackend?.canUndo ?? false
+        }
         guard let ctx = context else { return false }
         return vim_context_can_undo(ctx)
     }
 
     public var canRedo: Bool {
+        if backend == .nvim {
+            return nvimBackend?.canRedo ?? false
+        }
         guard let ctx = context else { return false }
         return vim_context_can_redo(ctx)
     }
 
     public func undo() {
+        if backend == .nvim {
+            nvimBackend?.undo()
+            return
+        }
         if mode != VIM_MODE_NORMAL {
             feedKeys("\u{1b}")
         }
@@ -427,6 +562,10 @@ public final class VimSession {
     }
 
     public func redo() {
+        if backend == .nvim {
+            nvimBackend?.redo()
+            return
+        }
         if mode != VIM_MODE_NORMAL {
             feedKeys("\u{1b}")
         }
@@ -434,6 +573,10 @@ public final class VimSession {
     }
 
     public func triggerLineDelta(startLine: Int32, deletedCount: Int32, newLines: [String]) {
+        if backend == .nvim {
+            nvimBackend?.triggerLineDelta(startLine: Int(startLine), deletedCount: Int(deletedCount), newLines: newLines)
+            return
+        }
         guard let ctx = context else { return }
         // Convert array of strings into null-terminated C strings array
         let utf8Buffers: [ContiguousArray<CChar>] = newLines.map { $0.utf8CString }

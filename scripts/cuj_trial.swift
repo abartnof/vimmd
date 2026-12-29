@@ -94,9 +94,11 @@ assert(sessionA.cursorPosition.line == 1 && sessionA.cursorPosition.byteCol == 1
 
 // Navigate to end of line 1 with '$'
 sessionA.feedKeys("$")
-let line1Len = initialMarkdownContent.components(separatedBy: "\n")[0].utf8.count
+let line1 = initialMarkdownContent.components(separatedBy: "\n")[0]
+let lastCharBytes = line1.last.map { String($0).utf8.count } ?? 1
+let line1EndCharStartByte = line1.utf8.count - lastCharBytes + 1
 print("  - Cursor after '$': Line \(sessionA.cursorPosition.line), Col \(sessionA.cursorPosition.byteCol)")
-assert(sessionA.cursorPosition.line == 1 && sessionA.cursorPosition.byteCol == line1Len)
+assert(sessionA.cursorPosition.line == 1 && sessionA.cursorPosition.byteCol == line1EndCharStartByte)
 
 // Navigate to start of line 1 with '0'
 sessionA.feedKeys("0")

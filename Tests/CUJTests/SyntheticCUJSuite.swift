@@ -553,8 +553,8 @@ runCUJ(id: 17, name: "Forward Search (/pattern<CR>)") {
     try cujAssert(session.cursorPosition.byteCol == 1, "Search should match beginning of line 3")
 }
 
-// CUJ 18: Repeated Search Navigation (n, N, p)
-runCUJ(id: 18, name: "Repeated Search Navigation (n, N, p)") {
+// CUJ 18: Repeated Search Navigation (n, N)
+runCUJ(id: 18, name: "Repeated Search Navigation (n, N)") {
     let text = """
     marker item alpha
     marker item beta
@@ -562,20 +562,21 @@ runCUJ(id: 18, name: "Repeated Search Navigation (n, N, p)") {
     """
     let session = VimSession(initialText: text)
 
+    // Authentic Vim/Neovim searches strictly forward past (1, 1) -> line 2
     recorder.feed(session, "/marker\r")
-    try cujAssert(session.cursorPosition.line == 1, "First match on line 1")
-
-    recorder.feed(session, "n")
-    try cujAssert(session.cursorPosition.line == 2, "'n' jumps to line 2")
+    try cujAssert(session.cursorPosition.line == 2, "First match on line 2")
 
     recorder.feed(session, "n")
     try cujAssert(session.cursorPosition.line == 3, "'n' jumps to line 3")
 
+    recorder.feed(session, "n")
+    try cujAssert(session.cursorPosition.line == 1, "'n' wraps around to line 1")
+
+    recorder.feed(session, "N")
+    try cujAssert(session.cursorPosition.line == 3, "'N' wraps back to line 3")
+
     recorder.feed(session, "N")
     try cujAssert(session.cursorPosition.line == 2, "'N' jumps back to line 2")
-
-    recorder.feed(session, "p") // with empty yank buffer, 'p' navigates backward
-    try cujAssert(session.cursorPosition.line == 1, "'p' navigates back to line 1 match")
 }
 
 // ============================================================================
@@ -990,6 +991,13 @@ for key in deduplicatedKeys {
     } else if key == "\r" || key == "\n" {
         guard insertSession.lineIndexTable.lineCount == 2 else {
             fatalError("Newline should increase line count")
+        }
+    } else if key == "\u{12}" {
+        // Ctrl-R in Insert mode awaits a register name in authentic Vim/Neovim;
+        // first <Esc> cancels register prompt, second <Esc> exits Insert mode.
+        insertSession.feedKeys("\u{1b}\u{1b}")
+        guard insertSession.mode == VIM_MODE_NORMAL else {
+            fatalError("Escape after Ctrl-R should return to NORMAL mode")
         }
     } else {
         guard insertSession.serializeBuffer().contains(key) else {

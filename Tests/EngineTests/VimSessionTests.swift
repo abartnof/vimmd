@@ -530,45 +530,38 @@ func testVimSessionBackwardVisualSelectionAndEmptyObjects() throws {
         throw NSError(domain: "EngineTests", code: 7, userInfo: [NSLocalizedDescriptionKey: "v0 expected 'quick brow', got '\(sub0)'"])
     }
 
-    // 4. Empty inner text objects: vi", vi', vi[
+    // 4. Empty inner text objects: di", vi', vi[
+    // In authentic Vim/Neovim, di" on empty quotes leaves delimiters intact
+    // (while vi" on empty quotes selects the two quote characters themselves).
     let emptySession = VimSession(initialText: "let s = \"\"; let c = ''; let a = [];")
     emptySession.setCursor(line: 1, byteCol: 9) // on opening '"'
-    emptySession.feedKeys("v")
-    emptySession.feedKeys("i")
-    emptySession.feedKeys("\"")
-    guard emptySession.mode == VIM_MODE_VISUAL else {
-        throw NSError(domain: "EngineTests", code: 8, userInfo: [NSLocalizedDescriptionKey: "Expected VISUAL mode after vi\" on empty string"])
-    }
-    guard emptySession.isEmptyVisualSelection else {
-        throw NSError(domain: "EngineTests", code: 9, userInfo: [NSLocalizedDescriptionKey: "Expected isEmptyVisualSelection == true"])
-    }
-    guard let rEmpty = emptySession.visualSelectionRange, rEmpty.length == 0 else {
-        throw NSError(domain: "EngineTests", code: 10, userInfo: [NSLocalizedDescriptionKey: "Expected 0-length visual selection for vi\" on empty quotes"])
-    }
-    // Delete on empty inner quotes does not delete delimiters
-    emptySession.feedKeys("d")
+    emptySession.feedKeys("di\"")
     guard emptySession.mode == VIM_MODE_NORMAL else {
-        throw NSError(domain: "EngineTests", code: 11, userInfo: [NSLocalizedDescriptionKey: "Expected NORMAL mode after delete"])
+        throw NSError(domain: "EngineTests", code: 8, userInfo: [NSLocalizedDescriptionKey: "Expected NORMAL mode after di\" on empty quotes"])
     }
     guard emptySession.serializeBuffer() == "let s = \"\"; let c = ''; let a = [];" else {
-        throw NSError(domain: "EngineTests", code: 12, userInfo: [NSLocalizedDescriptionKey: "Empty quote delete modified text: '\(emptySession.serializeBuffer())'"])
+        throw NSError(domain: "EngineTests", code: 9, userInfo: [NSLocalizedDescriptionKey: "Empty quote delete modified text: '\(emptySession.serializeBuffer())'"])
     }
 
-    // vi' on empty single quotes
+    // di' on empty single quotes
     emptySession.setCursor(line: 1, byteCol: 21) // on opening '\''
-    emptySession.feedKeys("vi'")
-    guard emptySession.isEmptyVisualSelection && emptySession.visualSelectionRange?.length == 0 else {
-        throw NSError(domain: "EngineTests", code: 13, userInfo: [NSLocalizedDescriptionKey: "Expected 0-length selection for vi' on empty single quotes"])
+    emptySession.feedKeys("di'")
+    guard emptySession.mode == VIM_MODE_NORMAL else {
+        throw NSError(domain: "EngineTests", code: 10, userInfo: [NSLocalizedDescriptionKey: "Expected NORMAL mode after di' on empty single quotes"])
     }
-    emptySession.feedKeys("\u{1b}")
+    guard emptySession.serializeBuffer() == "let s = \"\"; let c = ''; let a = [];" else {
+        throw NSError(domain: "EngineTests", code: 11, userInfo: [NSLocalizedDescriptionKey: "di' on empty single quotes modified text: '\(emptySession.serializeBuffer())'"])
+    }
 
-    // vi[ on empty brackets
+    // di[ on empty brackets
     emptySession.setCursor(line: 1, byteCol: 34) // on opening '['
-    emptySession.feedKeys("vi[")
-    guard emptySession.isEmptyVisualSelection && emptySession.visualSelectionRange?.length == 0 else {
-        throw NSError(domain: "EngineTests", code: 14, userInfo: [NSLocalizedDescriptionKey: "Expected 0-length selection for vi[ on empty brackets"])
+    emptySession.feedKeys("di[")
+    guard emptySession.mode == VIM_MODE_NORMAL else {
+        throw NSError(domain: "EngineTests", code: 12, userInfo: [NSLocalizedDescriptionKey: "Expected NORMAL mode after di[ on empty brackets"])
     }
-    emptySession.feedKeys("\u{1b}")
+    guard emptySession.serializeBuffer() == "let s = \"\"; let c = ''; let a = [];" else {
+        throw NSError(domain: "EngineTests", code: 13, userInfo: [NSLocalizedDescriptionKey: "di[ on empty brackets modified text: '\(emptySession.serializeBuffer())'"])
+    }
 }
 
 func testVimSessionSearchAndNavigation() throws {
@@ -583,35 +576,30 @@ func testVimSessionSearchAndNavigation() throws {
     guard session.mode == VIM_MODE_NORMAL else {
         throw NSError(domain: "EngineTests", code: 1, userInfo: [NSLocalizedDescriptionKey: "Mode should return to NORMAL after <CR>"])
     }
-    guard session.cursorPosition.line == 1 && session.cursorPosition.byteCol == 1 else {
+    // Authentic Vim/Neovim searches strictly forward past (1, 1) -> line 2, col 8
+    guard session.cursorPosition.line == 2 && session.cursorPosition.byteCol == 8 else {
         throw NSError(domain: "EngineTests", code: 2, userInfo: [NSLocalizedDescriptionKey: "Search match 1 mismatch: \(session.cursorPosition)"])
     }
     guard session.lastSearchPattern == "target" else {
         throw NSError(domain: "EngineTests", code: 3, userInfo: [NSLocalizedDescriptionKey: "lastSearchPattern mismatch: \(String(describing: session.lastSearchPattern))"])
     }
 
-    // n -> next match at line 2, col 8
-    session.searchNext()
-    guard session.cursorPosition.line == 2 && session.cursorPosition.byteCol == 8 else {
-        throw NSError(domain: "EngineTests", code: 4, userInfo: [NSLocalizedDescriptionKey: "n match 2 mismatch: \(session.cursorPosition)"])
-    }
-
     // n -> next match at line 3, col 1
     session.searchNext()
     guard session.cursorPosition.line == 3 && session.cursorPosition.byteCol == 1 else {
-        throw NSError(domain: "EngineTests", code: 5, userInfo: [NSLocalizedDescriptionKey: "n match 3 mismatch: \(session.cursorPosition)"])
+        throw NSError(domain: "EngineTests", code: 4, userInfo: [NSLocalizedDescriptionKey: "n match 2 mismatch: \(session.cursorPosition)"])
     }
 
     // n -> wrap around to line 1, col 1
     session.searchNext()
     guard session.cursorPosition.line == 1 && session.cursorPosition.byteCol == 1 else {
-        throw NSError(domain: "EngineTests", code: 6, userInfo: [NSLocalizedDescriptionKey: "n wrap mismatch: \(session.cursorPosition)"])
+        throw NSError(domain: "EngineTests", code: 5, userInfo: [NSLocalizedDescriptionKey: "n wrap mismatch: \(session.cursorPosition)"])
     }
 
-    // N -> backward to line 3, col 1
+    // N -> backward wrap to line 3, col 1
     session.searchPrevious()
     guard session.cursorPosition.line == 3 && session.cursorPosition.byteCol == 1 else {
-        throw NSError(domain: "EngineTests", code: 7, userInfo: [NSLocalizedDescriptionKey: "N backwards mismatch: \(session.cursorPosition)"])
+        throw NSError(domain: "EngineTests", code: 6, userInfo: [NSLocalizedDescriptionKey: "N backwards wrap mismatch: \(session.cursorPosition)"])
     }
 }
 

@@ -233,41 +233,36 @@ func testNextAndPreviousNavigation() throws {
     }
     sendReturn(tv)
 
-    guard doc.session!.cursorPosition.line == 1 else {
-        throw NSError(domain: "SearchPipelineTests", code: 31, userInfo: [NSLocalizedDescriptionKey: "Expected line 1 after initial search"])
-    }
-
-    // 'n' moves forward to line 2
-    sendKey(tv, char: "n")
+    // Authentic Vim/Neovim searches strictly forward past (1, 1) -> line 2
     guard doc.session!.cursorPosition.line == 2 else {
-        throw NSError(domain: "SearchPipelineTests", code: 32, userInfo: [NSLocalizedDescriptionKey: "Expected line 2 after 'n', got \(doc.session!.cursorPosition.line)"])
-    }
-    guard msgLabel.stringValue == "/apple" else {
-        throw NSError(domain: "SearchPipelineTests", code: 33, userInfo: [NSLocalizedDescriptionKey: "Expected '/apple' on status bar after 'n', got '\(msgLabel.stringValue)'"])
+        throw NSError(domain: "SearchPipelineTests", code: 31, userInfo: [NSLocalizedDescriptionKey: "Expected line 2 after initial search, got \(doc.session!.cursorPosition.line)"])
     }
 
     // 'n' moves forward to line 3
     sendKey(tv, char: "n")
     guard doc.session!.cursorPosition.line == 3 else {
-        throw NSError(domain: "SearchPipelineTests", code: 34, userInfo: [NSLocalizedDescriptionKey: "Expected line 3 after 'n', got \(doc.session!.cursorPosition.line)"])
+        throw NSError(domain: "SearchPipelineTests", code: 32, userInfo: [NSLocalizedDescriptionKey: "Expected line 3 after 'n', got \(doc.session!.cursorPosition.line)"])
+    }
+    guard msgLabel.stringValue == "/apple" else {
+        throw NSError(domain: "SearchPipelineTests", code: 33, userInfo: [NSLocalizedDescriptionKey: "Expected '/apple' on status bar after 'n', got '\(msgLabel.stringValue)'"])
     }
 
     // 'N' moves backward to line 2
     sendKey(tv, char: "N")
     guard doc.session!.cursorPosition.line == 2 else {
-        throw NSError(domain: "SearchPipelineTests", code: 35, userInfo: [NSLocalizedDescriptionKey: "Expected line 2 after 'N', got \(doc.session!.cursorPosition.line)"])
+        throw NSError(domain: "SearchPipelineTests", code: 34, userInfo: [NSLocalizedDescriptionKey: "Expected line 2 after 'N', got \(doc.session!.cursorPosition.line)"])
     }
     guard msgLabel.stringValue == "/apple" else {
-        throw NSError(domain: "SearchPipelineTests", code: 36, userInfo: [NSLocalizedDescriptionKey: "Expected '/apple' on status bar after 'N', got '\(msgLabel.stringValue)'"])
+        throw NSError(domain: "SearchPipelineTests", code: 35, userInfo: [NSLocalizedDescriptionKey: "Expected '/apple' on status bar after 'N', got '\(msgLabel.stringValue)'"])
     }
 
-    // 'p' with clean yank buffer moves backward to line 1
-    sendKey(tv, char: "p")
+    // 'N' moves backward to line 1 (in standard Vim/Neovim, 'p' is paste, not search-prev)
+    sendKey(tv, char: "N")
     guard doc.session!.cursorPosition.line == 1 else {
-        throw NSError(domain: "SearchPipelineTests", code: 37, userInfo: [NSLocalizedDescriptionKey: "Expected line 1 after 'p' with clean yank buffer, got \(doc.session!.cursorPosition.line)"])
+        throw NSError(domain: "SearchPipelineTests", code: 36, userInfo: [NSLocalizedDescriptionKey: "Expected line 1 after second 'N', got \(doc.session!.cursorPosition.line)"])
     }
     guard msgLabel.stringValue == "/apple" else {
-        throw NSError(domain: "SearchPipelineTests", code: 38, userInfo: [NSLocalizedDescriptionKey: "Expected '/apple' on status bar after 'p', got '\(msgLabel.stringValue)'"])
+        throw NSError(domain: "SearchPipelineTests", code: 37, userInfo: [NSLocalizedDescriptionKey: "Expected '/apple' on status bar after 'N', got '\(msgLabel.stringValue)'"])
     }
 }
 
