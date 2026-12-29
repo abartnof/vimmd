@@ -26,6 +26,7 @@ open class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     public var zoomOutMenuItem: NSMenuItem?
     public var actualSizeMenuItem: NSMenuItem?
     public var delimiterColorMenuItem: NSMenuItem?
+    public var resetDelimiterColorMenuItem: NSMenuItem?
     public var viewMenuItem: NSMenuItem?
 
     public var currentAppearanceMode: AppearanceMode {
@@ -135,12 +136,22 @@ open class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         DelimiterColorManager.shared.delimiterColor = panel.color
     }
 
+    @IBAction public func resetDelimiterColor(_ sender: Any?) {
+        DelimiterColorManager.shared.resetToDefault()
+        if NSColorPanel.sharedColorPanelExists {
+            NSColorPanel.shared.color = DelimiterColorManager.shared.delimiterColor
+        }
+    }
+
     @IBAction public func orderFrontColorPanel(_ sender: Any?) {
         showDelimiterColorPicker(sender)
     }
 
     public func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if menuItem == delimiterColorMenuItem || menuItem.action == #selector(showDelimiterColorPicker(_:)) || menuItem.action == #selector(orderFrontColorPanel(_:)) {
+            return true
+        }
+        if menuItem == resetDelimiterColorMenuItem || menuItem.action == #selector(resetDelimiterColor(_:)) {
             return true
         }
         if menuItem == wrapLinesMenuItem || menuItem.action == #selector(toggleWrapLines(_:)) {
@@ -326,6 +337,11 @@ open class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         delimiterColorItem.target = self
         viewMenu.addItem(delimiterColorItem)
         self.delimiterColorMenuItem = delimiterColorItem
+
+        let resetDelimiterColorItem = NSMenuItem(title: "Reset Delimiter Color", action: #selector(resetDelimiterColor(_:)), keyEquivalent: "")
+        resetDelimiterColorItem.target = self
+        viewMenu.addItem(resetDelimiterColorItem)
+        self.resetDelimiterColorMenuItem = resetDelimiterColorItem
 
         viewMenu.addItem(NSMenuItem.separator())
 

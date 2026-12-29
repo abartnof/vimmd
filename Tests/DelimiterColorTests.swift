@@ -324,6 +324,90 @@ func testDelimiterColorManagerInMemoryCaching() throws {
     DelimiterColorManager.shared.resetToDefault()
 }
 
+func testViewMenuResetDelimiterColorItemResetsToDefault() throws {
+    let originalDefaultsData = UserDefaults.standard.data(forKey: DelimiterColorManager.userDefaultsKey)
+    let panelExisted = NSColorPanel.sharedColorPanelExists
+    let originalPanelColor = panelExisted ? NSColorPanel.shared.color : nil
+    defer {
+        if let data = originalDefaultsData {
+            UserDefaults.standard.set(data, forKey: DelimiterColorManager.userDefaultsKey)
+            DelimiterColorManager.shared.invalidateCache()
+        } else {
+            DelimiterColorManager.shared.resetToDefault()
+        }
+        if panelExisted, let c = originalPanelColor {
+            NSColorPanel.shared.color = c
+        }
+    }
+
+    let appDelegate = AppDelegate()
+    appDelegate.setupMainMenu()
+
+    guard let mainMenu = NSApplication.shared.mainMenu,
+          mainMenu.items.count > 3,
+          let viewMenu = mainMenu.items[3].submenu else {
+        throw NSError(domain: "DelimiterColorTests", code: 70, userInfo: [NSLocalizedDescriptionKey: "View menu missing"])
+    }
+
+    guard let pickerIndex = viewMenu.items.firstIndex(where: { $0.title == "Delimiter Color…" || $0.title == "Delimiter Color..." }) else {
+        throw NSError(domain: "DelimiterColorTests", code: 71, userInfo: [NSLocalizedDescriptionKey: "Delimiter Color menu item not found"])
+    }
+
+    guard pickerIndex + 1 < viewMenu.items.count else {
+        throw NSError(domain: "DelimiterColorTests", code: 72, userInfo: [NSLocalizedDescriptionKey: "Reset Delimiter Color menu item missing after Delimiter Color…"])
+    }
+
+    let resetItem = viewMenu.items[pickerIndex + 1]
+    guard resetItem.title == "Reset Delimiter Color" else {
+        throw NSError(domain: "DelimiterColorTests", code: 73, userInfo: [NSLocalizedDescriptionKey: "Expected 'Reset Delimiter Color' right after 'Delimiter Color…', got '\(resetItem.title)'"])
+    }
+
+    guard (resetItem.target as? AppDelegate) === appDelegate else {
+        throw NSError(domain: "DelimiterColorTests", code: 74, userInfo: [NSLocalizedDescriptionKey: "Expected Reset Delimiter Color target to be AppDelegate"])
+    }
+
+    guard let action = resetItem.action, appDelegate.responds(to: action) else {
+        throw NSError(domain: "DelimiterColorTests", code: 75, userInfo: [NSLocalizedDescriptionKey: "Reset Delimiter Color action missing or unimplemented on AppDelegate"])
+    }
+
+    guard appDelegate.validateMenuItem(resetItem) == true else {
+        throw NSError(domain: "DelimiterColorTests", code: 76, userInfo: [NSLocalizedDescriptionKey: "Expected Reset Delimiter Color menu item to validate as enabled"])
+    }
+
+    // Set a custom white color and ensure an open color panel & view reflect it
+    let white = NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
+    DelimiterColorManager.shared.delimiterColor = white
+    NSColorPanel.shared.color = white
+
+    let mdTextView = VimMDTextView(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
+    mdTextView.documentSyntaxType = .markdown
+    mdTextView.string = "# Heading\n"
+    mdTextView.updateSyntaxStyling(force: true)
+
+    // Invoke menu item action
+    _ = (resetItem.target as AnyObject?)?.perform(action, with: resetItem)
+
+    guard colorsAreEqual(DelimiterColorManager.shared.delimiterColor, NSColor.tertiaryLabelColor) else {
+        throw NSError(domain: "DelimiterColorTests", code: 77, userInfo: [NSLocalizedDescriptionKey: "Expected delimiter color to reset to NSColor.tertiaryLabelColor"])
+    }
+    guard UserDefaults.standard.data(forKey: DelimiterColorManager.userDefaultsKey) == nil else {
+        throw NSError(domain: "DelimiterColorTests", code: 78, userInfo: [NSLocalizedDescriptionKey: "Expected persisted VimMDDelimiterColorKey to be removed after reset"])
+    }
+    let panelRGB = NSColorPanel.shared.color.usingColorSpace(.sRGB) ?? NSColorPanel.shared.color
+    let defaultRGB = NSColor.tertiaryLabelColor.usingColorSpace(.sRGB) ?? NSColor.tertiaryLabelColor
+    guard abs(panelRGB.redComponent - defaultRGB.redComponent) < 0.01 &&
+          abs(panelRGB.greenComponent - defaultRGB.greenComponent) < 0.01 &&
+          abs(panelRGB.blueComponent - defaultRGB.blueComponent) < 0.01 else {
+        throw NSError(domain: "DelimiterColorTests", code: 79, userInfo: [NSLocalizedDescriptionKey: "Expected open NSColorPanel color RGB to reset from white to default tertiaryLabelColor RGB, got \(panelRGB) vs \(defaultRGB)"])
+    }
+    guard let hColor = mdTextView.textStorage?.attributes(at: 0, effectiveRange: nil)[.foregroundColor] as? NSColor else {
+        throw NSError(domain: "DelimiterColorTests", code: 80, userInfo: [NSLocalizedDescriptionKey: "Expected foregroundColor attribute on '#' delimiter in open Markdown view"])
+    }
+    guard colorsAreEqual(hColor, NSColor.tertiaryLabelColor) else {
+        throw NSError(domain: "DelimiterColorTests", code: 81, userInfo: [NSLocalizedDescriptionKey: "Expected open Markdown view delimiter to re-style to default color after reset, got \(hColor)"])
+    }
+}
+
 // Runner
 print("=========================================")
 print(" Delimiter Color Unit Tests (Milestone Y)")
@@ -332,6 +416,7 @@ print("=========================================")
 var allPassed = true
 let tests: [(String, () throws -> Void)] = [
     ("testViewMenuDelimiterColorItemExistsAndConfigured", testViewMenuDelimiterColorItemExistsAndConfigured),
+    ("testViewMenuResetDelimiterColorItemResetsToDefault", testViewMenuResetDelimiterColorItemResetsToDefault),
     ("testShowDelimiterColorPickerPresentsPanelWithStoredColor", testShowDelimiterColorPickerPresentsPanelWithStoredColor),
     ("testDelimiterColorManagerDefaultAndPersistence", testDelimiterColorManagerDefaultAndPersistence),
     ("testDelimiterColorManagerInMemoryCaching", testDelimiterColorManagerInMemoryCaching),
