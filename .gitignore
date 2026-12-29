@@ -5,6 +5,9 @@ config.json
 # macOS
 .DS_Store
 
+# Neovim
+nvim.log
+
 # Build outputs
 build/
 .build/

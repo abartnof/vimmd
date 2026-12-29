@@ -2,7 +2,7 @@
 
 > A native macOS hybrid editor uniting true Vim modal editing with rich typography and spreadsheet navigation.
 
-`VimMD` combines headless modal engine semantics with native AppKit text layout. It delivers instantaneous, zero-latency Vim editing without terminal emulation or Electron overhead.
+`VimMD` uses a dual-backend architecture: an embedded headless **Neovim (`nvim --embed`)** engine for text, Markdown, and code documents, and a lightweight built-in C engine (`CBridge`) for CSV/TSV spreadsheets—all paired with native AppKit text layout and zero terminal emulation or Electron overhead.
 
 ---
 
@@ -29,7 +29,7 @@ Seamlessly switch between standard Vim modes:
 ### Visual Badges & UI
 - **Synchronized Modal Badges**: Visual indicators (`NORMAL`, `INSERT`, `VISUAL`, `REPLACE`) dynamically update across the status bar and the row-number gutter.
 - **Viewport Zoom**: Smooth zooming via `⌘+`, `⌘-`, `⌘0`, or trackpad pinch-to-zoom. Features proportional accessibility scaling across all rulers, gutters, and badges.
-- **Custom Delimiters**: Adjust tabular delimiter styling via `View` → `Delimiter Color…`.
+- **Custom Delimiters**: Adjust tabular delimiter styling via `View` → `Delimiter Color…` (and restore the default with `View` → `Reset Delimiter Color`).
 
 ---
 
@@ -38,6 +38,7 @@ Seamlessly switch between standard Vim modes:
 ### Requirements
 - macOS 13.0+ (Ventura, Sonoma, Sequoia)
 - Xcode Command Line Tools (`swiftc`, `clang`)
+- Neovim (`nvim`) installed on `PATH` (or `/opt/homebrew/bin/nvim`, `/usr/local/bin/nvim`, or overridden via `VIMMD_NVIM_PATH`) for text, Markdown, and code documents (`brew install neovim`)
 
 ### Build
 Compile the native macOS application bundle:
@@ -56,7 +57,7 @@ Run the comprehensive 100% automated test suite:
 
 ## Acknowledgments & Citations
 
-- **Bram Moolenaar & the Vim Community**: Grateful acknowledgment for creating Vim and establishing the timeless modal editing paradigms that power this application.
+- **Neovim & Bram Moolenaar / the Vim Community**: Grateful acknowledgment for creating Vim and Neovim, whose modal editing engine powers text documents via `nvim --embed`.
 - **Apple Swift & AppKit**: Built natively on Swift and macOS AppKit / TextKit 2 for high-performance typographic rendering.
 - **CommonMark**: Reference standard for Markdown parsing and delimiter concealment rules.
 - **RFC 4180**: Standard specification governing robust CSV parsing, escapes, and multiline records.

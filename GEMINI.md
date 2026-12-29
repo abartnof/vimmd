@@ -2,11 +2,11 @@
 
 No `Package.swift`, `pyproject.toml`, `package.json`, or `.github/` CI exists; builds and tests are driven by `Makefile` and `scripts/*.sh`.
 
-> Scoped C engine build/test rules belong in `Sources/CBridge/AGENTS.md` (with `Tests/CBridgeTests/cbridge_test.c`).
+> Text/Markdown/code documents use embedded **Neovim (`nvim --embed --clean -u NONE -i NONE --noplugin`)**; CSV/TSV spreadsheets use the built-in C engine (`Sources/CBridge/`). Scoped C engine build/test rules belong in `Sources/CBridge/AGENTS.md` (with `Tests/CBridgeTests/cbridge_test.c`).
 
 ## Quick Commands
 
-- **Prebuilt CBridge test (verified, 59/59 passed)**: `./build/cbridge_test`
+- **Prebuilt CBridge test (verified, 61/61 passed)**: `./build/cbridge_test`
 - **Single CBridge rebuild + run**: `clang -Wall -Wextra -Werror -I Sources/CBridge Tests/CBridgeTests/cbridge_test.c build/libCBridge.a -o build/cbridge_test && ./build/cbridge_test` `[VERIFY]`
 - **Single Engine test** (needs built `build/lib*.a` & `*.swiftmodule`): `swiftc -module-cache-path /tmp/clang-module-cache -I Sources/CBridge -I build -L build -lViews -lEngine -lCBridge Tests/EngineTests/<Name>Tests.swift -o build/<Name>Tests && ./build/<Name>Tests` `[VERIFY]`
 - **Single Views / App / DelimiterColor test**: same as above, linking `-lApp -lViews -lEngine -lCBridge` (path under `Tests/ViewsTests/`, `Tests/AppTests/`, or `Tests/DelimiterColorTests.swift`) `[VERIFY]`
@@ -22,8 +22,10 @@ No `Package.swift`, `pyproject.toml`, `package.json`, or `.github/` CI exists; b
 
 | Symptom / Domain | Entry-point file & key symbol | Key dependency or gotcha |
 | --- | --- | --- |
-| Vim motions, operators, Ex commands, undo, paste | `Sources/CBridge/libvim_bridge.c` (`vim_context_feed_keys`, `vim_context_insert_text`, `vim_context_execute_ex`, `emit_line_delta`) | C engine is 1-based UTF-8 byte columns; `vim_context_serialize_buffer` is for saves only |
-| Engine-to-UI delta sync, yank/pasteboard, mode callbacks | `Sources/Engine/VimSession.swift` (`handleLineDelta`, `handleYank`, `insertText`, `feedKeys`, `executeEx`) | Owns `Unmanaged.passUnretained(self)` C trampoline; `deinit` clears callbacks before destroy |
+| Vim motions, operators, Ex commands, undo, paste (text docs) | `Sources/Engine/NvimEmbeddedBackend.swift` (`feedKeys`, `insertText`, `executeEx`, `undo`, `redo`, `handleNotificationBatch`) | Talks to `nvim --embed` via `NvimRPCClient` + `MessagePack`; Lua bootstrap intercepts `:w`/`:q`/`:wq`/`:e!` and `ZZ`/`ZQ` |
+| Embedded Neovim stdio MessagePack-RPC transport | `Sources/Engine/NvimRPCClient.swift` (`resolveNvimPath`, `request`, `drainNotifications`, `onNotificationBatch`) & `Sources/Engine/MessagePack.swift` | Zero external deps; checks `VIMMD_NVIM_PATH`, Homebrew, `/usr/local/bin`, `/usr/bin`, `PATH`; drains notifications synchronously on caller thread |
+| Vim motions, operators, Ex commands, undo, paste (CSV/TSV) | `Sources/CBridge/libvim_bridge.c` (`vim_context_feed_keys`, `vim_context_insert_text`, `vim_context_execute_ex`, `emit_line_delta`) | C engine is 1-based UTF-8 byte columns; `vim_context_serialize_buffer` is for saves only |
+| Engine-to-UI delta sync, yank/pasteboard, mode callbacks | `Sources/Engine/VimSession.swift` (`VimBackend`, `handleLineDelta`, `handleYank`, `insertText`, `feedKeys`, `executeEx`) | Defaults to `.nvim`; `VimMDDocument` selects `.cbridge` for `.csv`/`.tsv`; CBridge uses `Unmanaged.passUnretained(self)` trampoline |
 | Cursor offset drift on multibyte UTF-8 / emoji | `Sources/Engine/UnicodeCoordinateResolver.swift` (`DocumentCoordinateResolver` / `LineIndexTable`, `documentUtf16Offset`, `vimPosition`) | Must stay in sync with C line mutations via `updateLines` |
 | File malformation warnings on open | `Sources/Engine/DocumentDiagnosticEngine.swift` (`DocumentDiagnosticEngine.analyze`) | Invoked only in `VimMDDocument.read(from:ofType:)`, gated by `documentSyntaxType` |
 | Markdown concealment, bold/italic/code/fence styling | `Sources/Views/MarkdownSyntaxResolver.swift` (`MarkdownSyntaxResolver`, `renderSyntax`, `concealedRanges`, `extractDelimiters`) | Uses precompiled regexes with substring fast-path guards; `MarkdownTextLayoutFragment` has a non-TextKit2 stub |
@@ -39,10 +41,11 @@ No `Package.swift`, `pyproject.toml`, `package.json`, or `.github/` CI exists; b
 
 ## Diagnostics
 
-- **Logs**: Only three `NSLog` sites exist, all in `Sources/App/VimMDDocument.swift` (`handleSystemAction` save/reload failures); view via macOS Console / `log stream --process VimMD`. CBridge and Views do not log.
-- **Env vars**: Runtime requires none. Build uses `OPTIMIZE_SIZE` (default `1` in `Makefile` and `scripts/build.sh`).
+- **Logs**: `NSLog` sites live in `Sources/App/VimMDDocument.swift` (`handleSystemAction` save/reload failures) and `Sources/Engine/VimSession.swift` (`nvim --embed` launch failures); view via macOS Console / `log stream --process VimMD`. CBridge and Views do not log.
+- **Env vars**: Runtime optionally reads `VIMMD_NVIM_PATH` to override `nvim` lookup. Build uses `OPTIMIZE_SIZE` (default `1` in `Makefile` and `scripts/build.sh`).
 - **Persisted prefs (`UserDefaults`)**: `VimMDAppearancePreference`, `VimMDWrapLinesPreference`, `VimMDDelimiterColorKey`.
 - **Silent failures**:
+  - `VimSession.init(initialText:backend:.nvim)` logs via `NSLog` and leaves `isValid == false` (no silent fallback to CBridge) if `nvim` is missing or fails to launch.
   - `VimMDDocument.read(from:ofType:)` uses lossy `String(decoding:as:UTF8.self)` fallback — invalid UTF-8 opens silently with replacement chars.
   - `VimMDDocument.data(ofType:)` returns empty `Data()` if `session == nil`.
   - `VimMDTextView.applyDelta` silently skips buffer replacement if `targetRange` exceeds `textStorage.length` (no assertion/log).
@@ -65,3 +68,11 @@ No `Package.swift`, `pyproject.toml`, `package.json`, or `.github/` CI exists; b
 - **Wide CSV `O(N^2)` hang**: Calling `columnRect(for:)` inside `ColumnLetterRulerView.drawHashMarksAndLabels` hung on 115+ columns; keep the single-pass `runningStartX` accumulator and `cachedColumnWidths`.
 - **Open-line delta off-by-one**: `o`/`O` in `libvim_bridge.c` must call `emit_line_delta(ctx, orig_line, 1, 2)` (replacing the original line with two), not `(cursor.line, 0, 1)`.
 - **Unintentional app exit / missing file types**: `applicationShouldTerminateAfterLastWindowClosed` must gate on `hasOpenedDocument` so canceling the launch file dialog does not quit immediately; supported extensions live inline in `scripts/build.sh`'s `CFBundleTypeExtensions`.
+- **Embedded Neovim (`0.13+`) gotchas**:
+  - `nvim_exec_lua` unpacks RPC `args` as varargs (`local chan, initial_lines = ...`), and `vim.rpcnotify(chan, method, arg1, arg2)` takes varargs directly (do not wrap in a Lua table).
+  - `nvim_buf_attach` must be called via RPC (not Lua with `{}`) to receive `nvim_buf_lines_event` notifications; drain notifications *after* `refreshSnapshot()` for FIFO delivery of `vimmd_action` / `vimmd_yank`.
+  - Never call `nvim_exec_lua` while `nvim_get_mode()` reports `blocking == true` (e.g. pending count `3`); `serializeBuffer()` reads the in-memory `cachedLines` mirror to avoid deadlocks.
+  - Delete Neovim `0.13`'s default Insert/Select `<Tab>` and `<S-Tab>` snippet-jump mappings in bootstrap Lua so literal `\t` inserts cleanly; set `vim.o.startofline = true` for standard Vim `gg`/`G`.
+  - Coalesce batches with `>= 2` `nvim_buf_lines_event` notifications (`handleNotificationBatch`) so 5,000-line `:%s` undo/redo triggers one `LineIndexTable` update instead of 5,000.
+  - `NvimEmbeddedBackend` relies on authentic Vim semantics: forward `/` starts strictly after `(1, 1)`, `$` lands on the start byte of a trailing multibyte char, multiline `di{` is linewise, `di"`/`di'`/`di[` are no-ops on empty delimiters, `<C-r>` in Insert mode waits for a register (two `<Esc>`s to exit), `:sort invalid` reports `E475`, and `p` is paste (not search-prev).
+  - `nvim` child stderr is redirected to `/dev/null`; `NSPasteboard` and `iconutil` (in `scripts/build.sh`) require running outside a restricted sandbox.
