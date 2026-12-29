@@ -648,6 +648,73 @@ static void motion_caret(struct VimDocumentContext *ctx) {
     ctx->cursor.byteCol = (line[c] != '\0') ? (int32_t)(c + 1) : 1;
 }
 
+#define VIM_SHIFT_WIDTH 4
+
+static bool shift_lines_range(struct VimDocumentContext *ctx, int32_t start_line, int32_t end_line, bool indent, int levels) {
+    if (!ctx || ctx->line_count == 0 || levels < 1) return false;
+    if (levels > 1000) levels = 1000;
+    if (start_line < 1) start_line = 1;
+    if ((size_t)end_line > ctx->line_count) end_line = (int32_t)ctx->line_count;
+    if (start_line > end_line) return false;
+
+    bool any_changed = false;
+    for (int32_t l = start_line; l <= end_line; l++) {
+        size_t idx = (size_t)(l - 1);
+        const char *line = ctx->lines[idx];
+        size_t len = line ? strlen(line) : 0;
+        if (len == 0) continue;
+
+        if (indent || line[0] == ' ' || line[0] == '\t') {
+            any_changed = true;
+            break;
+        }
+    }
+
+    if (!any_changed) {
+        return false;
+    }
+
+    snapshot_for_undo(ctx);
+
+    size_t add_spaces = (size_t)levels * VIM_SHIFT_WIDTH;
+    for (int32_t l = start_line; l <= end_line; l++) {
+        size_t idx = (size_t)(l - 1);
+        char *line = ctx->lines[idx];
+        size_t len = line ? strlen(line) : 0;
+        if (len == 0) continue;
+
+        if (indent) {
+            char *new_line = (char *)malloc(len + add_spaces + 1);
+            if (!new_line) continue;
+            memset(new_line, ' ', add_spaces);
+            memcpy(new_line + add_spaces, line, len + 1);
+            free(line);
+            ctx->lines[idx] = new_line;
+        } else {
+            size_t remove_bytes = 0;
+            for (int lv = 0; lv < levels && remove_bytes < len; lv++) {
+                if (line[remove_bytes] == '\t') {
+                    remove_bytes++;
+                } else {
+                    size_t removed_spaces = 0;
+                    while (removed_spaces < VIM_SHIFT_WIDTH && remove_bytes < len && line[remove_bytes] == ' ') {
+                        remove_bytes++;
+                        removed_spaces++;
+                    }
+                    if (removed_spaces == 0) break;
+                }
+            }
+            if (remove_bytes > 0) {
+                memmove(line, line + remove_bytes, len - remove_bytes + 1);
+            }
+        }
+    }
+
+    ctx->is_dirty = true;
+    emit_line_delta(ctx, start_line, end_line - start_line + 1, end_line - start_line + 1);
+    return true;
+}
+
 static void motion_dollar(struct VimDocumentContext *ctx) {
     if (ctx->cursor.line < 1 || (size_t)ctx->cursor.line > ctx->line_count) return;
     size_t len = strlen(ctx->lines[ctx->cursor.line - 1]);
@@ -1463,9 +1530,97 @@ static char** split_lines(const char *text, size_t *out_count, bool linewise) {
     return lines;
 }
 
+static void delete_visual_linewise(struct VimDocumentContext *ctx) {
+    if (!ctx || ctx->line_count == 0) return;
+    snapshot_for_undo(ctx);
+    int32_t start_l = ctx->visual_anchor.line < ctx->cursor.line ? ctx->visual_anchor.line : ctx->cursor.line;
+    int32_t end_l = ctx->visual_anchor.line > ctx->cursor.line ? ctx->visual_anchor.line : ctx->cursor.line;
+    if (start_l < 1) start_l = 1;
+    if ((size_t)end_l > ctx->line_count) end_l = (int32_t)ctx->line_count;
+    size_t start_idx = (size_t)(start_l - 1);
+    size_t del_count = (size_t)(end_l - start_l + 1);
+    if (start_idx + del_count > ctx->line_count) {
+        del_count = ctx->line_count - start_idx;
+    }
+
+    yank_linewise_range(ctx, start_l, end_l);
+    for (size_t i = 0; i < del_count; i++) free(ctx->lines[start_idx + i]);
+    memmove(&ctx->lines[start_idx], &ctx->lines[start_idx + del_count], (ctx->line_count - (start_idx + del_count)) * sizeof(char *));
+    ctx->line_count -= del_count;
+
+    if (ctx->line_count == 0) {
+        ctx->lines[0] = duplicate_string("");
+        ctx->line_count = 1;
+        emit_line_delta(ctx, start_l, (int32_t)del_count, 1);
+    } else {
+        emit_line_delta(ctx, start_l, (int32_t)del_count, 0);
+    }
+    ctx->cursor.line = start_l;
+    ctx->cursor.byteCol = 1;
+    if (del_count > 0) {
+        ctx->is_dirty = true;
+    }
+}
+
+static void ordered_visual_bounds(const struct VimDocumentContext *ctx, VimBytePos *out_start, VimBytePos *out_end) {
+    if (ctx->visual_anchor.line < ctx->cursor.line ||
+        (ctx->visual_anchor.line == ctx->cursor.line && ctx->visual_anchor.byteCol <= ctx->cursor.byteCol)) {
+        *out_start = ctx->visual_anchor;
+        *out_end = ctx->cursor;
+    } else {
+        *out_start = ctx->cursor;
+        *out_end = ctx->visual_anchor;
+    }
+}
+
+static char* extract_visual_multiline_charwise(const struct VimDocumentContext *ctx, VimBytePos start_pos, VimBytePos end_pos) {
+    if (!ctx || start_pos.line < 1 || (size_t)end_pos.line > ctx->line_count || start_pos.line >= end_pos.line) {
+        return duplicate_string("");
+    }
+    const char *first_line = ctx->lines[start_pos.line - 1];
+    size_t first_len = strlen(first_line);
+    size_t s_byte = (start_pos.byteCol > 0) ? (size_t)(start_pos.byteCol - 1) : 0;
+    if (s_byte > first_len) s_byte = first_len;
+
+    const char *last_line = ctx->lines[end_pos.line - 1];
+    size_t last_len = strlen(last_line);
+    size_t e_byte = last_len;
+    if (end_pos.byteCol > 0 && (size_t)(end_pos.byteCol - 1) < last_len) {
+        size_t cl = utf8_char_length((unsigned char)last_line[end_pos.byteCol - 1]);
+        e_byte = (size_t)(end_pos.byteCol - 1) + cl;
+        if (e_byte > last_len) e_byte = last_len;
+    }
+
+    size_t total = (first_len - s_byte) + 1;
+    for (int32_t l = start_pos.line + 1; l < end_pos.line; l++) {
+        total += strlen(ctx->lines[l - 1]) + 1;
+    }
+    total += e_byte;
+
+    char *buf = (char *)malloc(total + 1);
+    if (!buf) return NULL;
+    char *dst = buf;
+
+    memcpy(dst, first_line + s_byte, first_len - s_byte);
+    dst += (first_len - s_byte);
+    *dst++ = '\n';
+
+    for (int32_t l = start_pos.line + 1; l < end_pos.line; l++) {
+        const char *mid = ctx->lines[l - 1];
+        size_t mid_len = strlen(mid);
+        memcpy(dst, mid, mid_len);
+        dst += mid_len;
+        *dst++ = '\n';
+    }
+
+    memcpy(dst, last_line, e_byte);
+    dst += e_byte;
+    *dst = '\0';
+    return buf;
+}
+
 static void paste_text(struct VimDocumentContext *ctx, bool after) {
     if (!ctx || !ctx->yank_buffer) return;
-    snapshot_for_undo(ctx);
 
     if (ctx->yank_is_linewise) {
         size_t num_lines = 0;
@@ -1474,6 +1629,7 @@ static void paste_text(struct VimDocumentContext *ctx, bool after) {
             if (p_lines) free(p_lines);
             return;
         }
+        snapshot_for_undo(ctx);
 
         int32_t insert_line = after ? ctx->cursor.line + 1 : ctx->cursor.line;
         if (!ensure_line_capacity(ctx, ctx->line_count + num_lines)) {
@@ -1497,6 +1653,7 @@ static void paste_text(struct VimDocumentContext *ctx, bool after) {
         ctx->is_dirty = true;
         emit_line_delta(ctx, insert_line, 0, (int32_t)num_lines);
     } else {
+        snapshot_for_undo(ctx);
         size_t l_idx = (size_t)(ctx->cursor.line - 1);
         char *line = ctx->lines[l_idx];
         size_t line_len = strlen(line);
@@ -1830,7 +1987,7 @@ void vim_context_feed_keys(VimContextRef ctx, const char *keys) {
                 }
             }
 
-            // 5. Pending operator ('d', 'y', 'c')
+            // 5. Pending operator ('d', 'y', 'c', '>', '<')
             if (ctx->pending_operator != 0) {
                 if (ctx->pending_text_object == 'i') {
                     char op = ctx->pending_operator;
@@ -1842,7 +1999,7 @@ void vim_context_feed_keys(VimContextRef ctx, const char *keys) {
                     p++;
                     continue;
                 }
-                if (*p == 'i') {
+                if (*p == 'i' && (ctx->pending_operator == 'd' || ctx->pending_operator == 'y' || ctx->pending_operator == 'c')) {
                     ctx->pending_text_object = 'i';
                     p++;
                     continue;
@@ -2126,6 +2283,32 @@ void vim_context_feed_keys(VimContextRef ctx, const char *keys) {
                         p++;
                         continue;
                     }
+                } else if (op == '>' || op == '<') {
+                    bool indent = (op == '>');
+                    int32_t start_l = ctx->cursor.line;
+                    int32_t end_l = start_l;
+                    bool handled = false;
+                    if (*p == op) { // >> or <<: indent/outdent [count] lines
+                        end_l = start_l + count - 1;
+                        handled = true;
+                    } else if (*p == 'j') { // >j / <j
+                        end_l = start_l + count;
+                        handled = true;
+                    } else if (*p == 'k') { // >k / <k
+                        start_l = (start_l > count) ? (start_l - count) : 1;
+                        handled = true;
+                    } else if (*p == 'G') { // >G / <G
+                        end_l = (int32_t)ctx->line_count;
+                        handled = true;
+                    }
+                    if (handled) {
+                        shift_lines_range(ctx, start_l, end_l, indent, 1);
+                        ctx->cursor.line = start_l;
+                        motion_caret(ctx);
+                        clamp_cursor(ctx);
+                        p++;
+                        continue;
+                    }
                 }
             }
 
@@ -2343,6 +2526,9 @@ void vim_context_feed_keys(VimContextRef ctx, const char *keys) {
                 p++;
             } else if (*p == 'c') {
                 ctx->pending_operator = 'c';
+                p++;
+            } else if (*p == '>' || *p == '<') {
+                ctx->pending_operator = *p;
                 p++;
             } else if (*p == 'p') {
                 if (ctx->last_search[0] != '\0' && (ctx->yank_buffer == NULL || ctx->yank_buffer[0] == '\0')) {
@@ -2903,7 +3089,16 @@ void vim_context_feed_keys(VimContextRef ctx, const char *keys) {
                 }
                 p++;
                 continue;
-            } else if (*p == 'd' || *p == 'c') { // Visual delete or change
+            } else if (*p == 'X') { // Visual linewise delete (always deletes whole lines)
+                ctx->count_accumulator = 0;
+                if (!ctx->is_empty_visual_selection) {
+                    delete_visual_linewise(ctx);
+                }
+                ctx->is_empty_visual_selection = false;
+                ctx->mode = VIM_MODE_NORMAL;
+                clamp_cursor(ctx);
+                p++;
+            } else if (*p == 'd' || *p == 'c' || *p == 'x') { // Visual delete, change, or x
                 ctx->count_accumulator = 0;
                 bool is_change = (*p == 'c');
                 if (ctx->is_empty_visual_selection) {
@@ -2915,57 +3110,72 @@ void vim_context_feed_keys(VimContextRef ctx, const char *keys) {
                     continue;
                 }
                 if (ctx->visual_is_linewise) {
-                    snapshot_for_undo(ctx);
-                    int32_t start_l = ctx->visual_anchor.line < ctx->cursor.line ? ctx->visual_anchor.line : ctx->cursor.line;
-                    int32_t end_l = ctx->visual_anchor.line > ctx->cursor.line ? ctx->visual_anchor.line : ctx->cursor.line;
-                    size_t start_idx = (size_t)(start_l - 1);
-                    size_t del_count = (size_t)(end_l - start_l + 1);
-                    if (start_idx + del_count > ctx->line_count) {
-                        del_count = ctx->line_count - start_idx;
-                    }
+                    delete_visual_linewise(ctx);
+                } else if (ctx->visual_anchor.line == ctx->cursor.line) {
+                    size_t l_idx = (size_t)(ctx->cursor.line - 1);
+                    char *line = ctx->lines[l_idx];
+                    size_t len = strlen(line);
+                    size_t col1 = (size_t)ctx->visual_anchor.byteCol;
+                    size_t col2 = (size_t)ctx->cursor.byteCol;
+                    size_t start = (col1 < col2 ? col1 : col2) - 1;
+                    size_t end = (col1 > col2 ? col1 : col2);
+                    if (end > len) end = len;
 
-                    yank_linewise_range(ctx, start_l, end_l);
-                    for (size_t i = 0; i < del_count; i++) free(ctx->lines[start_idx + i]);
-                    memmove(&ctx->lines[start_idx], &ctx->lines[start_idx + del_count], (ctx->line_count - (start_idx + del_count)) * sizeof(char *));
-                    ctx->line_count -= del_count;
-
-                    if (ctx->line_count == 0) {
-                        ctx->lines[0] = duplicate_string("");
-                        ctx->line_count = 1;
-                        emit_line_delta(ctx, start_l, (int32_t)del_count, 1);
-                    } else {
-                        emit_line_delta(ctx, start_l, (int32_t)del_count, 0);
-                    }
-                    ctx->cursor.line = start_l;
-                    ctx->cursor.byteCol = 1;
-                    if (del_count > 0) {
+                    if (end > start) {
+                        snapshot_for_undo(ctx);
+                        char *yanked = (char *)malloc(end - start + 1);
+                        if (yanked) {
+                            memcpy(yanked, line + start, end - start);
+                            yanked[end - start] = '\0';
+                            set_yank_buffer(ctx, yanked, false);
+                            free(yanked);
+                        }
+                        memmove(line + start, line + end, len - end + 1);
+                        ctx->cursor.byteCol = (int32_t)(start + 1);
                         ctx->is_dirty = true;
+                        emit_line_delta(ctx, ctx->cursor.line, 1, 1);
                     }
                 } else {
-                    if (ctx->visual_anchor.line == ctx->cursor.line) {
-                        size_t l_idx = (size_t)(ctx->cursor.line - 1);
-                        char *line = ctx->lines[l_idx];
-                        size_t len = strlen(line);
-                        size_t col1 = (size_t)ctx->visual_anchor.byteCol;
-                        size_t col2 = (size_t)ctx->cursor.byteCol;
-                        size_t start = (col1 < col2 ? col1 : col2) - 1;
-                        size_t end = (col1 > col2 ? col1 : col2);
-                        if (end > len) end = len;
+                    VimBytePos start_pos, end_pos;
+                    ordered_visual_bounds(ctx, &start_pos, &end_pos);
+                    char *yanked = extract_visual_multiline_charwise(ctx, start_pos, end_pos);
+                    snapshot_for_undo(ctx);
+                    if (yanked) {
+                        set_yank_buffer(ctx, yanked, false);
+                        free(yanked);
+                    }
 
-                        if (end > start) {
-                            snapshot_for_undo(ctx);
-                            char *yanked = (char *)malloc(end - start + 1);
-                            if (yanked) {
-                                memcpy(yanked, line + start, end - start);
-                                yanked[end - start] = '\0';
-                                set_yank_buffer(ctx, yanked, false);
-                                free(yanked);
-                            }
-                            memmove(line + start, line + end, len - end + 1);
-                            ctx->cursor.byteCol = (int32_t)(start + 1);
-                            ctx->is_dirty = true;
-                            emit_line_delta(ctx, ctx->cursor.line, 1, 1);
+                    size_t s_idx = (size_t)(start_pos.line - 1);
+                    size_t e_idx = (size_t)(end_pos.line - 1);
+                    const char *first_line = ctx->lines[s_idx];
+                    size_t first_len = strlen(first_line);
+                    size_t s_byte = (start_pos.byteCol > 0) ? (size_t)(start_pos.byteCol - 1) : 0;
+                    if (s_byte > first_len) s_byte = first_len;
+
+                    const char *last_line = ctx->lines[e_idx];
+                    size_t last_len = strlen(last_line);
+                    size_t e_byte = last_len;
+                    if (end_pos.byteCol > 0 && (size_t)(end_pos.byteCol - 1) < last_len) {
+                        size_t cl = utf8_char_length((unsigned char)last_line[end_pos.byteCol - 1]);
+                        e_byte = (size_t)(end_pos.byteCol - 1) + cl;
+                        if (e_byte > last_len) e_byte = last_len;
+                    }
+
+                    size_t tail_len = last_len - e_byte;
+                    char *merged = (char *)malloc(s_byte + tail_len + 1);
+                    if (merged) {
+                        memcpy(merged, first_line, s_byte);
+                        memcpy(merged + s_byte, last_line + e_byte, tail_len + 1);
+                        for (size_t i = s_idx; i <= e_idx; i++) {
+                            free(ctx->lines[i]);
                         }
+                        ctx->lines[s_idx] = merged;
+                        size_t removed_lines = e_idx - s_idx;
+                        memmove(&ctx->lines[s_idx + 1], &ctx->lines[e_idx + 1], (ctx->line_count - (e_idx + 1)) * sizeof(char *));
+                        ctx->line_count -= removed_lines;
+                        ctx->cursor = start_pos;
+                        ctx->is_dirty = true;
+                        emit_line_delta(ctx, start_pos.line, (int32_t)(removed_lines + 1), 1);
                     }
                 }
                 ctx->is_empty_visual_selection = false;
@@ -3004,9 +3214,32 @@ void vim_context_feed_keys(VimContextRef ctx, const char *keys) {
                             free(yanked);
                         }
                     }
+                } else {
+                    VimBytePos start_pos, end_pos;
+                    ordered_visual_bounds(ctx, &start_pos, &end_pos);
+                    char *yanked = extract_visual_multiline_charwise(ctx, start_pos, end_pos);
+                    if (yanked) {
+                        set_yank_buffer(ctx, yanked, false);
+                        free(yanked);
+                    }
                 }
                 ctx->is_empty_visual_selection = false;
                 ctx->mode = VIM_MODE_NORMAL;
+                p++;
+            } else if (*p == '>' || *p == '<') { // Visual indent / outdent
+                int levels = (ctx->count_accumulator > 0) ? ctx->count_accumulator : 1;
+                ctx->count_accumulator = 0;
+                bool indent = (*p == '>');
+                if (!ctx->is_empty_visual_selection) {
+                    int32_t start_l = ctx->visual_anchor.line < ctx->cursor.line ? ctx->visual_anchor.line : ctx->cursor.line;
+                    int32_t end_l = ctx->visual_anchor.line > ctx->cursor.line ? ctx->visual_anchor.line : ctx->cursor.line;
+                    shift_lines_range(ctx, start_l, end_l, indent, levels);
+                    ctx->cursor.line = start_l;
+                    motion_caret(ctx);
+                }
+                ctx->is_empty_visual_selection = false;
+                ctx->mode = VIM_MODE_NORMAL;
+                clamp_cursor(ctx);
                 p++;
             } else if (*p == 'r') {
                 ctx->pending_replace = 'r';

@@ -3081,6 +3081,281 @@ static void test_insert_text_batched(void) {
     vim_context_destroy(ctx);
 }
 
+static void test_indent_outdent_operators(void) {
+    // 1. Normal mode >> and << on single line with delta & cursor checks
+    VimContextRef ctx = vim_context_create("alpha\nbeta\n\ngamma");
+    assert(ctx != NULL);
+
+    MockDeltaState delta = {0};
+    vim_context_set_delta_callback(ctx, mock_delta_callback, &delta);
+
+    vim_context_feed_keys(ctx, ">>");
+    char *ser = vim_context_serialize_buffer(ctx, NULL);
+    assert(strcmp(ser, "    alpha\nbeta\n\ngamma") == 0);
+    free(ser);
+    assert(vim_context_is_dirty(ctx));
+    assert(delta.call_count == 1);
+    assert(delta.start_line == 1 && delta.deleted_count == 1 && delta.added_count == 1);
+    VimBytePos cur = vim_context_get_cursor(ctx);
+    assert(cur.line == 1 && cur.byteCol == 5);
+
+    // << outdents back to col 0
+    delta.call_count = 0;
+    vim_context_feed_keys(ctx, "<<");
+    ser = vim_context_serialize_buffer(ctx, NULL);
+    assert(strcmp(ser, "alpha\nbeta\n\ngamma") == 0);
+    free(ser);
+    assert(delta.call_count == 1);
+    cur = vim_context_get_cursor(ctx);
+    assert(cur.line == 1 && cur.byteCol == 1);
+
+    // << on already unindented line is a no-op (no delta)
+    delta.call_count = 0;
+    vim_context_feed_keys(ctx, "<<");
+    assert(delta.call_count == 0);
+
+    // 2. Count multipliers 3>> (skips blank line 3) and 2<<
+    delta.call_count = 0;
+    vim_context_feed_keys(ctx, "3>>");
+    ser = vim_context_serialize_buffer(ctx, NULL);
+    assert(strcmp(ser, "    alpha\n    beta\n\ngamma") == 0);
+    free(ser);
+    assert(delta.call_count == 1);
+    assert(delta.start_line == 1 && delta.deleted_count == 3 && delta.added_count == 3);
+    cur = vim_context_get_cursor(ctx);
+    assert(cur.line == 1 && cur.byteCol == 5);
+
+    // Single undo reverts entire 3>> operation
+    assert(vim_context_undo(ctx));
+    ser = vim_context_serialize_buffer(ctx, NULL);
+    assert(strcmp(ser, "alpha\nbeta\n\ngamma") == 0);
+    free(ser);
+
+    // Redo re-applies 3>>
+    assert(vim_context_redo(ctx));
+    ser = vim_context_serialize_buffer(ctx, NULL);
+    assert(strcmp(ser, "    alpha\n    beta\n\ngamma") == 0);
+    free(ser);
+
+    // 2<< outdents lines 1-2
+    vim_context_feed_keys(ctx, "2<<");
+    ser = vim_context_serialize_buffer(ctx, NULL);
+    assert(strcmp(ser, "alpha\nbeta\n\ngamma") == 0);
+    free(ser);
+
+    // 3. >> on completely empty line is a no-op
+    vim_context_set_cursor(ctx, 3, 1);
+    delta.call_count = 0;
+    vim_context_feed_keys(ctx, ">>");
+    assert(delta.call_count == 0);
+    ser = vim_context_serialize_buffer(ctx, NULL);
+    assert(strcmp(ser, "alpha\nbeta\n\ngamma") == 0);
+    free(ser);
+
+    // 4. Motions: >j, <k, >G
+    vim_context_set_cursor(ctx, 1, 1);
+    vim_context_feed_keys(ctx, ">j");
+    ser = vim_context_serialize_buffer(ctx, NULL);
+    assert(strcmp(ser, "    alpha\n    beta\n\ngamma") == 0);
+    free(ser);
+
+    vim_context_set_cursor(ctx, 2, 1);
+    vim_context_feed_keys(ctx, "<k");
+    ser = vim_context_serialize_buffer(ctx, NULL);
+    assert(strcmp(ser, "alpha\nbeta\n\ngamma") == 0);
+    free(ser);
+    cur = vim_context_get_cursor(ctx);
+    assert(cur.line == 1 && cur.byteCol == 1);
+
+    vim_context_set_cursor(ctx, 2, 1);
+    vim_context_feed_keys(ctx, ">G");
+    ser = vim_context_serialize_buffer(ctx, NULL);
+    assert(strcmp(ser, "alpha\n    beta\n\n    gamma") == 0);
+    free(ser);
+
+    // Esc cancels pending >
+    delta.call_count = 0;
+    vim_context_feed_keys(ctx, ">\x1b");
+    assert(!vim_context_has_pending_command(ctx));
+    assert(delta.call_count == 0);
+
+    // 5. Visual linewise V and characterwise v indent / outdent + undo/redo
+    vim_context_destroy(ctx);
+    ctx = vim_context_create("one\ntwo\nthree\nfour");
+    vim_context_set_cursor(ctx, 2, 1);
+    vim_context_feed_keys(ctx, "Vj>");
+    assert(vim_context_get_mode(ctx) == VIM_MODE_NORMAL);
+    ser = vim_context_serialize_buffer(ctx, NULL);
+    assert(strcmp(ser, "one\n    two\n    three\nfour") == 0);
+    free(ser);
+    cur = vim_context_get_cursor(ctx);
+    assert(cur.line == 2 && cur.byteCol == 5);
+
+    // Visual upward selection with count: 2>
+    vim_context_set_cursor(ctx, 3, 2);
+    vim_context_feed_keys(ctx, "vk2>");
+    assert(vim_context_get_mode(ctx) == VIM_MODE_NORMAL);
+    ser = vim_context_serialize_buffer(ctx, NULL);
+    assert(strcmp(ser, "one\n            two\n            three\nfour") == 0);
+    free(ser);
+    cur = vim_context_get_cursor(ctx);
+    assert(cur.line == 2 && cur.byteCol == 13);
+
+    // Visual outdent <
+    vim_context_set_cursor(ctx, 2, 1);
+    vim_context_feed_keys(ctx, "Vj3<");
+    assert(vim_context_get_mode(ctx) == VIM_MODE_NORMAL);
+    ser = vim_context_serialize_buffer(ctx, NULL);
+    assert(strcmp(ser, "one\ntwo\nthree\nfour") == 0);
+    free(ser);
+    cur = vim_context_get_cursor(ctx);
+    assert(cur.line == 2 && cur.byteCol == 1);
+
+    // Undo visual outdent in single step
+    assert(vim_context_undo(ctx));
+    ser = vim_context_serialize_buffer(ctx, NULL);
+    assert(strcmp(ser, "one\n            two\n            three\nfour") == 0);
+    free(ser);
+
+    // 6. Partial spaces & leading tab clamping on <<
+    vim_context_destroy(ctx);
+    ctx = vim_context_create("  two_spaces\n\ttab_line");
+    vim_context_feed_keys(ctx, "2<<");
+    ser = vim_context_serialize_buffer(ctx, NULL);
+    assert(strcmp(ser, "two_spaces\ntab_line") == 0);
+    free(ser);
+
+    // 7. i after > does not trigger text object
+    vim_context_feed_keys(ctx, ">i");
+    assert(!vim_context_has_pending_command(ctx));
+    assert(vim_context_get_mode(ctx) == VIM_MODE_INSERT);
+
+    vim_context_destroy(ctx);
+}
+
+static void test_visual_X_and_multiline_yank_paste(void) {
+    // 1. Visual linewise V + X on multiple lines, then p and P
+    VimContextRef ctx = vim_context_create("one\ntwo\nthree\nfour");
+    assert(ctx != NULL);
+
+    MockDeltaState delta = {0};
+    vim_context_set_delta_callback(ctx, mock_delta_callback, &delta);
+
+    vim_context_set_cursor(ctx, 2, 1);
+    vim_context_feed_keys(ctx, "VjX");
+    assert(vim_context_get_mode(ctx) == VIM_MODE_NORMAL);
+    char *ser = vim_context_serialize_buffer(ctx, NULL);
+    assert(strcmp(ser, "one\nfour") == 0);
+    free(ser);
+    assert(vim_context_is_dirty(ctx));
+    assert(delta.call_count == 1);
+    assert(delta.start_line == 2 && delta.deleted_count == 2 && delta.added_count == 0);
+
+    bool linewise = false;
+    const char *yanked = vim_context_get_yank_buffer(ctx, &linewise);
+    assert(yanked != NULL && linewise == true);
+    assert(strcmp(yanked, "two\nthree\n") == 0);
+
+    // Paste below line 2 (p)
+    vim_context_feed_keys(ctx, "p");
+    ser = vim_context_serialize_buffer(ctx, NULL);
+    assert(strcmp(ser, "one\nfour\ntwo\nthree") == 0);
+    free(ser);
+
+    // Undo paste and paste before line 2 (P)
+    assert(vim_context_undo(ctx));
+    ser = vim_context_serialize_buffer(ctx, NULL);
+    assert(strcmp(ser, "one\nfour") == 0);
+    free(ser);
+    vim_context_feed_keys(ctx, "P");
+    ser = vim_context_serialize_buffer(ctx, NULL);
+    assert(strcmp(ser, "one\ntwo\nthree\nfour") == 0);
+    free(ser);
+
+    // 2. Visual characterwise v across multiple lines + X ALWAYS deletes full lines linewise
+    vim_context_destroy(ctx);
+    ctx = vim_context_create("alpha\nbeta\ngamma\ndelta");
+    vim_context_set_cursor(ctx, 2, 3);
+    vim_context_feed_keys(ctx, "vjX");
+    assert(vim_context_get_mode(ctx) == VIM_MODE_NORMAL);
+    ser = vim_context_serialize_buffer(ctx, NULL);
+    assert(strcmp(ser, "alpha\ndelta") == 0);
+    free(ser);
+    linewise = false;
+    yanked = vim_context_get_yank_buffer(ctx, &linewise);
+    assert(linewise == true && strcmp(yanked, "beta\ngamma\n") == 0);
+
+    // Paste back with P restores exact lines
+    vim_context_feed_keys(ctx, "P");
+    ser = vim_context_serialize_buffer(ctx, NULL);
+    assert(strcmp(ser, "alpha\nbeta\ngamma\ndelta") == 0);
+    free(ser);
+
+    // 3. Deleting ALL lines with V G X leaves empty buffer without crash
+    vim_context_set_cursor(ctx, 1, 1);
+    vim_context_feed_keys(ctx, "VGX");
+    ser = vim_context_serialize_buffer(ctx, NULL);
+    assert(strcmp(ser, "") == 0);
+    free(ser);
+    assert(vim_context_undo(ctx));
+    ser = vim_context_serialize_buffer(ctx, NULL);
+    assert(strcmp(ser, "alpha\nbeta\ngamma\ndelta") == 0);
+    free(ser);
+
+    // 4. Visual multiline characterwise v + y / d / x + P round-trip
+    vim_context_destroy(ctx);
+    ctx = vim_context_create("hello world\nmiddle line\ngoodbye moon");
+    vim_context_set_cursor(ctx, 1, 7);
+    vim_context_feed_keys(ctx, "vjjy");
+    assert(vim_context_get_mode(ctx) == VIM_MODE_NORMAL);
+    linewise = true;
+    yanked = vim_context_get_yank_buffer(ctx, &linewise);
+    assert(linewise == false && strcmp(yanked, "world\nmiddle line\ngoodbye") == 0);
+
+    // Delete multiline characterwise with x
+    vim_context_set_cursor(ctx, 1, 7);
+    vim_context_feed_keys(ctx, "vjjx");
+    ser = vim_context_serialize_buffer(ctx, NULL);
+    assert(strcmp(ser, "hello  moon") == 0);
+    free(ser);
+    VimBytePos cur = vim_context_get_cursor(ctx);
+    assert(cur.line == 1 && cur.byteCol == 7);
+
+    // Paste back with P
+    vim_context_feed_keys(ctx, "P");
+    ser = vim_context_serialize_buffer(ctx, NULL);
+    assert(strcmp(ser, "hello world\nmiddle line\ngoodbye moon") == 0);
+    free(ser);
+
+    // Undo paste and undo delete
+    assert(vim_context_undo(ctx));
+    assert(vim_context_undo(ctx));
+    ser = vim_context_serialize_buffer(ctx, NULL);
+    assert(strcmp(ser, "hello world\nmiddle line\ngoodbye moon") == 0);
+    free(ser);
+
+    // 5. Visual linewise V + x behaves like V + d
+    vim_context_set_cursor(ctx, 2, 1);
+    vim_context_feed_keys(ctx, "Vx");
+    ser = vim_context_serialize_buffer(ctx, NULL);
+    assert(strcmp(ser, "hello world\ngoodbye moon") == 0);
+    free(ser);
+
+    // 6. Visual linewise upward yank V k y and paste p
+    vim_context_set_cursor(ctx, 2, 1);
+    vim_context_feed_keys(ctx, "Vky");
+    linewise = false;
+    yanked = vim_context_get_yank_buffer(ctx, &linewise);
+    assert(linewise == true && strcmp(yanked, "hello world\ngoodbye moon\n") == 0);
+    vim_context_set_cursor(ctx, 2, 1);
+    vim_context_feed_keys(ctx, "p");
+    ser = vim_context_serialize_buffer(ctx, NULL);
+    assert(strcmp(ser, "hello world\ngoodbye moon\nhello world\ngoodbye moon") == 0);
+    free(ser);
+
+    vim_context_destroy(ctx);
+}
+
 int main(void) {
     printf("=== CBridge Unit Tests ===\n");
     RUN_TEST(test_engine_init);
@@ -3142,6 +3417,8 @@ int main(void) {
     RUN_TEST(test_substitute_line_S);
     RUN_TEST(test_ex_substitute_case_insensitive_and_ranges);
     RUN_TEST(test_insert_text_batched);
+    RUN_TEST(test_indent_outdent_operators);
+    RUN_TEST(test_visual_X_and_multiline_yank_paste);
     printf("Result: %d/%d tests passed.\n", g_tests_passed, g_tests_run);
     return (g_tests_passed == g_tests_run) ? 0 : 1;
 }
