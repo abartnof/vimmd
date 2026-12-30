@@ -109,7 +109,7 @@ func testLongCellDoesNotSpillAndPreservesColumnAlignment() throws {
     textView.isTabularDocument = true
     textView.isTSV = false
     textView.wrapTableCells = true
-    let session = VimSession(initialText: csv)
+    let session = VimSession(initialText: csv, backend: .cbridge)
     textView.session = session
     textView.updateSyntaxStyling(force: true)
 
@@ -268,7 +268,7 @@ func testClickToCopyColumnAndRow() throws {
     textView.isTSV = false
 
     let csv = "Name,Department,Salary\nAlice,Engineering,150k\nBob,Design,120k\nCarol,Product,130k\n"
-    let session = VimSession(initialText: csv)
+    let session = VimSession(initialText: csv, backend: .cbridge)
     textView.session = session
     textView.updateSyntaxStyling(force: true)
 
@@ -308,7 +308,7 @@ func testMultiRowDraggingOverLineNumberRuler() throws {
     textView.isTSV = false
 
     let csv = "ID,Name\n1,Alice\n2,Bob\n3,Carol\n4,David\n"
-    let session = VimSession(initialText: csv)
+    let session = VimSession(initialText: csv, backend: .cbridge)
     textView.session = session
     scrollView.documentView = textView
     textView.updateSyntaxStyling(force: true)
@@ -395,7 +395,7 @@ func testMultiColumnDraggingOverColumnLetterRuler() throws {
     textView.isTSV = false
 
     let csv = "A,B,C,D\n1,2,3,4\n5,6,7,8\n"
-    let session = VimSession(initialText: csv)
+    let session = VimSession(initialText: csv, backend: .cbridge)
     textView.session = session
     scrollView.documentView = textView
     textView.updateSyntaxStyling(force: true)
@@ -484,7 +484,7 @@ func testNarrowCustomColumnWidthWrapsAndIncreasesRowHeight() throws {
     textView.isTSV = false
     textView.wrapTableCells = true
     textView.customColumnWidths = [0: 80.0]
-    let session = VimSession(initialText: csv)
+    let session = VimSession(initialText: csv, backend: .cbridge)
     textView.session = session
     textView.updateSyntaxStyling(force: true)
 
@@ -517,7 +517,7 @@ func testCaretInsertionBaseRectOnWrappedCellSecondLine() throws {
     textView.isTSV = false
     textView.wrapTableCells = true
     textView.customColumnWidths = [0: 80.0]
-    let session = VimSession(initialText: csv)
+    let session = VimSession(initialText: csv, backend: .cbridge)
     textView.session = session
     textView.updateSyntaxStyling(force: true)
 
@@ -547,7 +547,7 @@ func testLineNumberRulerAlignsWithWrappedRowRects() throws {
     textView.customColumnWidths = [0: 80.0]
 
     let csv = "Long wrapped header text here,B\nRow2,C\n"
-    let session = VimSession(initialText: csv)
+    let session = VimSession(initialText: csv, backend: .cbridge)
     textView.session = session
     scrollView.documentView = textView
     textView.updateSyntaxStyling(force: true)
@@ -582,7 +582,7 @@ func testDrawInsertionPointUsesTabularInsertionBaseRect() throws {
     textView.isTSV = false
     textView.wrapTableCells = true
     textView.customColumnWidths = [0: 80.0]
-    let session = VimSession(initialText: csv)
+    let session = VimSession(initialText: csv, backend: .cbridge)
     textView.session = session
     textView.updateSyntaxStyling(force: true)
     textView.setSelectedRange(NSRange(location: 18, length: 0))
@@ -650,6 +650,30 @@ func testTabularSelectionRectsInsideWrappedCell() throws {
     }
 }
 
+func testAlignNewRowSchemaWithQuotedHeaderComma() throws {
+    let csv = "\"Last, First\",Role,City\n\"Doe, Jane\",Eng,SF"
+    let textView = VimMDTextView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+    textView.isTabularDocument = true
+    textView.isTSV = false
+
+    let session = VimSession(initialText: csv, backend: .cbridge)
+    textView.session = session
+
+    session.feedKeys("G")
+    session.feedKeys("o")
+    textView.synchronizeCaretWithSession()
+    textView.alignNewRowSchemaIfNeeded()
+
+    let linesAfterO = session.serializeBuffer().split(separator: "\n", omittingEmptySubsequences: false)
+    guard linesAfterO.count >= 3 else {
+        throw NSError(domain: "SpreadsheetGridTests", code: 130, userInfo: [NSLocalizedDescriptionKey: "Expected at least 3 lines"])
+    }
+    let newLine = String(linesAfterO[2])
+    guard newLine == ",," else {
+        throw NSError(domain: "SpreadsheetGridTests", code: 131, userInfo: [NSLocalizedDescriptionKey: "Expected schema alignment ',,' for 3-column quoted header, got '\(newLine)'"])
+    }
+}
+
 print("=== SpreadsheetGrid Unit Tests ===")
 var total = 0
 var passed = 0
@@ -668,7 +692,8 @@ let tests: [(String, () throws -> Void)] = [
     ("testCaretInsertionBaseRectOnWrappedCellSecondLine", testCaretInsertionBaseRectOnWrappedCellSecondLine),
     ("testLineNumberRulerAlignsWithWrappedRowRects", testLineNumberRulerAlignsWithWrappedRowRects),
     ("testDrawInsertionPointUsesTabularInsertionBaseRect", testDrawInsertionPointUsesTabularInsertionBaseRect),
-    ("testTabularSelectionRectsInsideWrappedCell", testTabularSelectionRectsInsideWrappedCell)
+    ("testTabularSelectionRectsInsideWrappedCell", testTabularSelectionRectsInsideWrappedCell),
+    ("testAlignNewRowSchemaWithQuotedHeaderComma", testAlignNewRowSchemaWithQuotedHeaderComma)
 ]
 
 for (name, test) in tests {

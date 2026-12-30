@@ -971,9 +971,13 @@ func testTextViewTabularLiveTypingInInsertMode() throws {
         throw NSError(domain: "ViewsTests", code: 1, userInfo: [NSLocalizedDescriptionKey: "Missing textStorage"])
     }
 
-    // Verify initial line 1 header styling
-    let f0 = storage.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
-    guard let font0 = f0, NSFontManager.shared.traits(of: font0).contains(.boldFontMask) else {
+    guard textView.usesCustomTabularCellRendering else {
+        throw NSError(domain: "ViewsTests", code: 2, userInfo: [NSLocalizedDescriptionKey: "Expected usesCustomTabularCellRendering == true"])
+    }
+
+    // Verify header font via fontAt (custom-drawn tabular view skips textStorage attribute rewrites)
+    let font0 = textView.fontAt(characterIndex: 0)
+    guard NSFontManager.shared.traits(of: font0).contains(.boldFontMask) else {
         throw NSError(domain: "ViewsTests", code: 2, userInfo: [NSLocalizedDescriptionKey: "Expected bold header on CSV in textView"])
     }
 
@@ -984,48 +988,45 @@ func testTextViewTabularLiveTypingInInsertMode() throws {
         throw NSError(domain: "ViewsTests", code: 3, userInfo: [NSLocalizedDescriptionKey: "Expected Insert mode"])
     }
 
-    // Type "Alpha"
+    // Type "Alpha,Beta"
     session.feedKeys("Alpha")
     textView.synchronizeCaretWithSession()
     guard textView.string.contains("Alpha") else {
         throw NSError(domain: "ViewsTests", code: 4, userInfo: [NSLocalizedDescriptionKey: "Text does not contain 'Alpha'"])
     }
 
-    // Check "Alpha" styling on line 2 (neutral labelColor)
     let alphaStart = 16 // "HeaderA,HeaderB\n".count = 16
-    let colorAlpha = storage.attribute(.foregroundColor, at: alphaStart, effectiveRange: nil) as? NSColor
-    guard colorAlpha == NSColor.labelColor else {
-        throw NSError(domain: "ViewsTests", code: 5, userInfo: [NSLocalizedDescriptionKey: "Expected neutral labelColor on 'Alpha'"])
+    let dataFont = textView.fontAt(characterIndex: alphaStart)
+    guard !NSFontManager.shared.traits(of: dataFont).contains(.boldFontMask) else {
+        throw NSError(domain: "ViewsTests", code: 5, userInfo: [NSLocalizedDescriptionKey: "Expected regular font on data row"])
     }
 
-    // Type comma ","
-    session.feedKeys(",")
+    session.feedKeys(",Beta")
     textView.synchronizeCaretWithSession()
-    let colorComma = storage.attribute(.foregroundColor, at: alphaStart + 5, effectiveRange: nil) as? NSColor
-    guard colorComma == NSColor.tertiaryLabelColor else {
-        throw NSError(domain: "ViewsTests", code: 6, userInfo: [NSLocalizedDescriptionKey: "Expected tertiaryLabelColor on newly typed comma"])
-    }
-
-    // Type "Beta"
-    session.feedKeys("Beta")
-    textView.synchronizeCaretWithSession()
-    let colorBeta = storage.attribute(.foregroundColor, at: alphaStart + 6, effectiveRange: nil) as? NSColor
-    guard colorBeta == NSColor.labelColor else {
-        throw NSError(domain: "ViewsTests", code: 7, userInfo: [NSLocalizedDescriptionKey: "Expected neutral labelColor on 'Beta'"])
+    guard textView.string.contains("Alpha,Beta") else {
+        throw NSError(domain: "ViewsTests", code: 6, userInfo: [NSLocalizedDescriptionKey: "Text does not contain 'Alpha,Beta'"])
     }
 
     // Exit insert mode
     session.feedKeys("\u{1b}")
     textView.synchronizeCaretWithSession()
     guard session.mode == VIM_MODE_NORMAL else {
-        throw NSError(domain: "ViewsTests", code: 8, userInfo: [NSLocalizedDescriptionKey: "Expected Normal mode after Esc"])
+        throw NSError(domain: "ViewsTests", code: 7, userInfo: [NSLocalizedDescriptionKey: "Expected Normal mode after Esc"])
     }
 
-    // Verify styling remains intact in Normal mode
-    let colorAlphaNormal = storage.attribute(.foregroundColor, at: alphaStart, effectiveRange: nil) as? NSColor
-    let colorBetaNormal = storage.attribute(.foregroundColor, at: alphaStart + 6, effectiveRange: nil) as? NSColor
-    guard colorAlphaNormal == NSColor.labelColor && colorBetaNormal == NSColor.labelColor else {
-        throw NSError(domain: "ViewsTests", code: 9, userInfo: [NSLocalizedDescriptionKey: "Styling lost on transition to Normal mode"])
+    guard NSFontManager.shared.traits(of: textView.fontAt(characterIndex: 0)).contains(.boldFontMask),
+          !NSFontManager.shared.traits(of: textView.fontAt(characterIndex: alphaStart)).contains(.boldFontMask) else {
+        throw NSError(domain: "ViewsTests", code: 7, userInfo: [NSLocalizedDescriptionKey: "Expected header bold and data regular fontAt after exiting Insert mode"])
+    }
+
+    // Verify TabularSyntaxResolver still styles textStorage directly when invoked
+    let styledStorage = NSTextStorage(string: storage.string)
+    textView.tabularResolver.renderTabularSyntax(in: styledStorage, isTSV: false)
+    let colorAlpha = styledStorage.attribute(.foregroundColor, at: alphaStart, effectiveRange: nil) as? NSColor
+    let colorComma = styledStorage.attribute(.foregroundColor, at: alphaStart + 5, effectiveRange: nil) as? NSColor
+    let colorBeta = styledStorage.attribute(.foregroundColor, at: alphaStart + 6, effectiveRange: nil) as? NSColor
+    guard colorAlpha == NSColor.labelColor && colorComma == NSColor.tertiaryLabelColor && colorBeta == NSColor.labelColor else {
+        throw NSError(domain: "ViewsTests", code: 8, userInfo: [NSLocalizedDescriptionKey: "Expected neutral labelColor and tertiaryLabelColor delimiter from TabularSyntaxResolver"])
     }
 }
 
@@ -1040,33 +1041,33 @@ func testTextViewTSVLiveEditingAndStyling() throws {
         throw NSError(domain: "ViewsTests", code: 1, userInfo: [NSLocalizedDescriptionKey: "Missing textStorage"])
     }
 
-    // Header tab at index 4
-    let tab0Color = storage.attribute(.foregroundColor, at: 4, effectiveRange: nil) as? NSColor
-    guard tab0Color == NSColor.tertiaryLabelColor else {
-        throw NSError(domain: "ViewsTests", code: 2, userInfo: [NSLocalizedDescriptionKey: "Header tab delimiter should be tertiaryLabelColor"])
-    }
-
     // Open line below and type "Data1\tData2"
     session.feedKeys("oData1\tData2")
     textView.synchronizeCaretWithSession()
+    guard textView.string.contains("Data1\tData2") else {
+        throw NSError(domain: "ViewsTests", code: 1, userInfo: [NSLocalizedDescriptionKey: "Text does not contain 'Data1\\tData2'"])
+    }
 
     let line2Start = 10 // "Col1\tCol2\n".count = 10
-    // "Data1": neutral labelColor
-    let colorData1 = storage.attribute(.foregroundColor, at: line2Start, effectiveRange: nil) as? NSColor
-    guard colorData1 == NSColor.labelColor else {
-        throw NSError(domain: "ViewsTests", code: 3, userInfo: [NSLocalizedDescriptionKey: "Expected neutral labelColor on Data1"])
+    guard NSFontManager.shared.traits(of: textView.fontAt(characterIndex: 0)).contains(.boldFontMask) else {
+        throw NSError(domain: "ViewsTests", code: 2, userInfo: [NSLocalizedDescriptionKey: "Expected bold header font on TSV"])
+    }
+    guard !NSFontManager.shared.traits(of: textView.fontAt(characterIndex: line2Start)).contains(.boldFontMask) else {
+        throw NSError(domain: "ViewsTests", code: 3, userInfo: [NSLocalizedDescriptionKey: "Expected regular data font on TSV"])
     }
 
-    // "\t": tertiaryLabelColor
-    let tab1Color = storage.attribute(.foregroundColor, at: line2Start + 5, effectiveRange: nil) as? NSColor
-    guard tab1Color == NSColor.tertiaryLabelColor else {
-        throw NSError(domain: "ViewsTests", code: 4, userInfo: [NSLocalizedDescriptionKey: "Expected tertiaryLabelColor on data tab"])
-    }
-
-    // "Data2": neutral labelColor
-    let colorData2 = storage.attribute(.foregroundColor, at: line2Start + 6, effectiveRange: nil) as? NSColor
-    guard colorData2 == NSColor.labelColor else {
-        throw NSError(domain: "ViewsTests", code: 5, userInfo: [NSLocalizedDescriptionKey: "Expected neutral labelColor on Data2"])
+    // Verify TabularSyntaxResolver still styles TSV storage directly when invoked
+    let styledStorage = NSTextStorage(string: storage.string)
+    textView.tabularResolver.renderTabularSyntax(in: styledStorage, isTSV: true)
+    let tab0Color = styledStorage.attribute(.foregroundColor, at: 4, effectiveRange: nil) as? NSColor
+    let colorData1 = styledStorage.attribute(.foregroundColor, at: line2Start, effectiveRange: nil) as? NSColor
+    let tab1Color = styledStorage.attribute(.foregroundColor, at: line2Start + 5, effectiveRange: nil) as? NSColor
+    let colorData2 = styledStorage.attribute(.foregroundColor, at: line2Start + 6, effectiveRange: nil) as? NSColor
+    guard tab0Color == NSColor.tertiaryLabelColor &&
+          colorData1 == NSColor.labelColor &&
+          tab1Color == NSColor.tertiaryLabelColor &&
+          colorData2 == NSColor.labelColor else {
+        throw NSError(domain: "ViewsTests", code: 4, userInfo: [NSLocalizedDescriptionKey: "Expected neutral TSV colors from TabularSyntaxResolver"])
     }
 }
 

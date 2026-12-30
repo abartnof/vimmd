@@ -593,9 +593,13 @@ open class VimMDTextView: NSTextView {
     private func performSyntaxStyling(in storage: NSTextStorage, force: Bool = false) {
         switch documentSyntaxType {
         case .csv:
-            tabularResolver.renderTabularSyntax(in: storage, isTSV: false, wrapTableCells: wrapTableCells, customColumnWidths: customColumnWidths)
+            if !usesCustomTabularCellRendering {
+                tabularResolver.renderTabularSyntax(in: storage, isTSV: false, wrapTableCells: wrapTableCells, customColumnWidths: customColumnWidths)
+            }
         case .tsv:
-            tabularResolver.renderTabularSyntax(in: storage, isTSV: true, wrapTableCells: wrapTableCells, customColumnWidths: customColumnWidths)
+            if !usesCustomTabularCellRendering {
+                tabularResolver.renderTabularSyntax(in: storage, isTSV: true, wrapTableCells: wrapTableCells, customColumnWidths: customColumnWidths)
+            }
         case .plainText:
             let fullRange = NSRange(location: 0, length: storage.length)
             let monoFont = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
@@ -897,6 +901,26 @@ open class VimMDTextView: NSTextView {
     }
 
     public func fontAt(characterIndex: Int) -> NSFont {
+        if isTabularDocument {
+            let fontSize = self.font?.pointSize ?? 13.0
+            guard let storage = self.textStorage, storage.length > 0 else {
+                return NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
+            }
+            let fullString = storage.string as NSString
+            let records = tabularRecordRanges()
+            if records.isEmpty {
+                return NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
+            }
+            if characterIndex >= fullString.length {
+                let lastChar = fullString.character(at: fullString.length - 1)
+                if lastChar == 10 || lastChar == 13 {
+                    return NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
+                }
+            }
+            let clamped = max(0, min(fullString.length - 1, characterIndex))
+            let isHeader = clamped < NSMaxRange(records[0])
+            return NSFont.monospacedSystemFont(ofSize: fontSize, weight: isHeader ? .bold : .regular)
+        }
         let fallbackFont = self.font ?? NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
         guard let storage = self.textStorage, storage.length > 0 else {
             return fallbackFont
@@ -1126,6 +1150,8 @@ open class VimMDTextView: NSTextView {
                     let fgColor: NSColor
                     if flag {
                         fgColor = NSColor.textBackgroundColor
+                    } else if isTabularDocument {
+                        fgColor = NSColor.labelColor
                     } else {
                         let storedFgColor: NSColor? = {
                             guard let storage = self.textStorage, idx < storage.length else { return nil }
@@ -1779,26 +1805,60 @@ open class VimMDTextView: NSTextView {
     // MARK: - Dynamic Row Schema Alignment
 
     public func alignNewRowSchemaIfNeeded() {
-        guard isTabularDocument, let session = session else { return }
-        let buffer = session.serializeBuffer()
-        let lines = buffer.split(separator: "\n", omittingEmptySubsequences: false)
-        guard lines.count > 1 else { return }
+        guard isTabularDocument, let session = session, let storage = self.textStorage else { return }
+        let fullString = storage.string as NSString
+        guard fullString.length > 0, session.lineIndexTable.lineCount > 1 else { return }
 
-        let firstLine = String(lines[0])
-        let delimChar: Character = isTSV ? "\t" : ","
-        let headerCols = firstLine.split(separator: delimChar, omittingEmptySubsequences: false).count
-        guard headerCols > 1 else { return }
+        let records = tabularRecordRanges()
+        guard !records.isEmpty else { return }
 
-        let curLineIdx = session.cursorPosition.line - 1
-        if curLineIdx >= 0 && curLineIdx < lines.count {
-            let curLineStr = String(lines[curLineIdx])
-            if curLineStr.isEmpty {
-                let placeholders = String(repeating: delimChar, count: headerCols - 1)
-                session.feedKeys(placeholders)
-                session.feedKeys("\u{1b}0i")
-                synchronizeCaretWithSession()
+        let headerRecord = records[0]
+        var headerLen = headerRecord.length
+        while headerLen > 0 {
+            let c = fullString.character(at: headerRecord.location + headerLen - 1)
+            if c == 10 || c == 13 {
+                headerLen -= 1
+            } else {
+                break
             }
         }
+        let headerContentRange = NSRange(location: headerRecord.location, length: headerLen)
+        let (headerFields, _) = tabularResolver.parseLine(in: fullString, range: headerContentRange, isTSV: isTSV)
+        let headerCols = headerFields.count
+        guard headerCols > 1 else { return }
+
+        let curLine = session.cursorPosition.line
+        guard curLine >= 1 && curLine <= session.lineIndexTable.lineCount else { return }
+        let curLineRange = session.lineIndexTable.characterRange(startLine: curLine, count: 1)
+        guard curLineRange.location <= fullString.length && NSMaxRange(curLineRange) <= fullString.length else { return }
+        guard curLineRange.length == 0 else { return }
+
+        // Avoid inserting delimiters on a blank physical line inside the header or an open multiline quoted record.
+        guard curLineRange.location >= NSMaxRange(headerRecord) else { return }
+        var isAtRecordBoundary = (curLineRange.location == fullString.length)
+        if !isAtRecordBoundary {
+            var low = 1
+            var high = records.count - 1
+            while low <= high {
+                let mid = (low + high) / 2
+                let loc = records[mid].location
+                if loc == curLineRange.location {
+                    isAtRecordBoundary = true
+                    break
+                } else if loc < curLineRange.location {
+                    low = mid + 1
+                } else {
+                    high = mid - 1
+                }
+            }
+        }
+        guard isAtRecordBoundary else { return }
+
+        let delimChar: Character = isTSV ? "\t" : ","
+        let placeholders = String(repeating: delimChar, count: headerCols - 1)
+        session.feedKeys(placeholders)
+        session.feedKeys("\u{1b}0i")
+        synchronizeCaretWithSession()
     }
 
     // MARK: - Drawing: Gridlines & Frozen Panes

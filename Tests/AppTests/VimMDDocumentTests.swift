@@ -654,12 +654,10 @@ func testDocumentTabularSyntaxIntegration() throws {
         throw NSError(domain: "AppTests", code: 4, userInfo: [NSLocalizedDescriptionKey: "Expected wrapLines == true for CSV"])
     }
 
-    // Check header styling in textStorage
-    if let storage = csvTv.textStorage {
-        let f0 = storage.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
-        guard let font0 = f0, NSFontManager.shared.traits(of: font0).contains(.boldFontMask) else {
-            throw NSError(domain: "AppTests", code: 5, userInfo: [NSLocalizedDescriptionKey: "Expected bold font on CSV header in textView"])
-        }
+    // Check header font via fontAt (custom tabular rendering skips textStorage attribute rewrites)
+    let font0 = csvTv.fontAt(characterIndex: 0)
+    guard NSFontManager.shared.traits(of: font0).contains(.boldFontMask) else {
+        throw NSError(domain: "AppTests", code: 5, userInfo: [NSLocalizedDescriptionKey: "Expected bold font on CSV header in textView"])
     }
 
     // 2. TSV Document
@@ -741,6 +739,33 @@ func testDocumentModalTransitionUpdatesModifierStyling() throws {
     }
 }
 
+func testTabularInitializersUseCBridgeBackend() throws {
+    let defaultDoc = VimMDDocument()
+    guard defaultDoc.session?.backend == .nvim else {
+        throw NSError(domain: "AppTests", code: 0, userInfo: [NSLocalizedDescriptionKey: "Expected VimMDDocument() to use .nvim backend, got \(String(describing: defaultDoc.session?.backend))"])
+    }
+
+    let docFromType = try VimMDDocument(type: "public.comma-separated-values-text")
+    guard docFromType.session?.backend == .cbridge else {
+        throw NSError(domain: "AppTests", code: 1, userInfo: [NSLocalizedDescriptionKey: "Expected VimMDDocument(type: csv) to use .cbridge backend, got \(String(describing: docFromType.session?.backend))"])
+    }
+
+    let tsvDocFromType = try VimMDDocument(type: "public.tab-separated-values-text")
+    guard tsvDocFromType.session?.backend == .cbridge else {
+        throw NSError(domain: "AppTests", code: 1, userInfo: [NSLocalizedDescriptionKey: "Expected VimMDDocument(type: tsv) to use .cbridge backend, got \(String(describing: tsvDocFromType.session?.backend))"])
+    }
+
+    let tempDir = FileManager.default.temporaryDirectory
+    let csvURL = tempDir.appendingPathComponent("backend_test_\(UUID().uuidString).csv")
+    try "Name,Role\nAlice,Eng".write(to: csvURL, atomically: true, encoding: .utf8)
+    defer { try? FileManager.default.removeItem(at: csvURL) }
+
+    let docFromURL = try VimMDDocument(contentsOf: csvURL, ofType: "public.comma-separated-values-text")
+    guard docFromURL.session?.backend == .cbridge else {
+        throw NSError(domain: "AppTests", code: 2, userInfo: [NSLocalizedDescriptionKey: "Expected VimMDDocument(contentsOf: csvURL, ofType: csv) to use .cbridge backend, got \(String(describing: docFromURL.session?.backend))"])
+    }
+}
+
 print("=== App Unit Tests ===")
 var total = 0
 var passed = 0
@@ -770,7 +795,8 @@ let tests: [(String, () throws -> Void)] = [
     ("testDocumentScrollViewDynamicHeightAndScroller", testDocumentScrollViewDynamicHeightAndScroller),
     ("testDocumentLineNumberRulerConfiguration", testDocumentLineNumberRulerConfiguration),
     ("testDocumentTabularSyntaxIntegration", testDocumentTabularSyntaxIntegration),
-    ("testDocumentModalTransitionUpdatesModifierStyling", testDocumentModalTransitionUpdatesModifierStyling)
+    ("testDocumentModalTransitionUpdatesModifierStyling", testDocumentModalTransitionUpdatesModifierStyling),
+    ("testTabularInitializersUseCBridgeBackend", testTabularInitializersUseCBridgeBackend)
 ]
 
 for (name, test) in tests {

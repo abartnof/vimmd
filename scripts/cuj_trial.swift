@@ -258,10 +258,8 @@ for tc in testCases {
         } else {
             assert(!textView.isTSV, "Expected isTSV == false for CSV")
         }
-        if let storage = textView.textStorage {
-            let f0 = storage.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
-            assert(f0 != nil && NSFontManager.shared.traits(of: f0!).contains(.boldFontMask), "Expected bold header on \(tc.ext)")
-        }
+        let f0 = textView.fontAt(characterIndex: 0)
+        assert(NSFontManager.shared.traits(of: f0).contains(.boldFontMask), "Expected bold header on \(tc.ext)")
     }
     print("  - Step 3: Verified content loaded into session and text view without errors")
 

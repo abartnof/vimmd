@@ -342,7 +342,7 @@ func testDoubleClickResetsColumnWidth() throws {
     }
 }
 
-// 8. Text layout tab stops update to match resized column widths
+// 8. Custom column widths update columnWidths() and TabularSyntaxResolver tab stops directly
 func testTextLayoutTabStopsUpdate() throws {
     let tv = createTestSpreadsheetTextView()
     guard let storage = tv.textStorage else {
@@ -352,14 +352,21 @@ func testTextLayoutTabStopsUpdate() throws {
     tv.customColumnWidths[0] = 180.0
     tv.updateSyntaxStyling(force: true)
 
-    let pStyle = storage.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
+    guard abs(tv.columnWidths()[0] - 180.0) < 0.001 else {
+        throw NSError(domain: "SpreadsheetColumnResizeTests", code: 71, userInfo: [NSLocalizedDescriptionKey: "Expected columnWidths()[0] == 180.0, got \(tv.columnWidths()[0])"])
+    }
+
+    let resolverStorage = NSTextStorage(string: storage.string)
+    TabularSyntaxResolver().renderTabularSyntax(in: resolverStorage, isTSV: false, customColumnWidths: [0: 180.0])
+
+    let pStyle = resolverStorage.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
     guard let style = pStyle, !style.tabStops.isEmpty else {
-        throw NSError(domain: "SpreadsheetColumnResizeTests", code: 71, userInfo: [NSLocalizedDescriptionKey: "Missing paragraphStyle or tabStops"])
+        throw NSError(domain: "SpreadsheetColumnResizeTests", code: 72, userInfo: [NSLocalizedDescriptionKey: "Missing paragraphStyle or tabStops"])
     }
 
     let firstTabStopLoc = style.tabStops[0].location
     guard abs(firstTabStopLoc - 180.0) < 0.001 else {
-        throw NSError(domain: "SpreadsheetColumnResizeTests", code: 72, userInfo: [NSLocalizedDescriptionKey: "Expected first tab stop at 180.0, got \(firstTabStopLoc)"])
+        throw NSError(domain: "SpreadsheetColumnResizeTests", code: 73, userInfo: [NSLocalizedDescriptionKey: "Expected first tab stop at 180.0, got \(firstTabStopLoc)"])
     }
 }
 

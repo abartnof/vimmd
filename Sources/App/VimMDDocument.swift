@@ -504,6 +504,14 @@ open class VimMDDocument: NSDocument {
         applyMagnificationScale(1.0)
     }
 
+    private init(skipDefaultSession: ()) {
+        let chip = SavedChipView(frame: NSRect(x: 0, y: 0, width: 78, height: 18))
+        chip.alphaValue = 0.0
+        self.savedChipView = chip
+        super.init()
+        configureWrapLinesPolicy()
+    }
+
     override public init() {
         let s = VimSession(initialText: "")
         self.session = s
@@ -516,18 +524,16 @@ open class VimMDDocument: NSDocument {
     }
 
     public convenience init(type typeName: String) throws {
-        self.init()
+        self.init(skipDefaultSession: ())
         self.fileType = typeName
         configureWrapLinesPolicy()
-        if isTabularDocument && self.session?.backend != .cbridge {
-            let s = VimSession(initialText: "", backend: .cbridge)
-            self.session = s
-            bindSessionSystemAction(s)
-        }
+        let s = VimSession(initialText: "", backend: isTabularDocument ? .cbridge : .nvim)
+        self.session = s
+        bindSessionSystemAction(s)
     }
 
     public convenience init(contentsOf url: URL, ofType typeName: String) throws {
-        self.init()
+        self.init(skipDefaultSession: ())
         self.fileURL = url
         self.fileType = typeName
         configureWrapLinesPolicy()

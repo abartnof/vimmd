@@ -3,6 +3,8 @@
 No `Package.swift`, `pyproject.toml`, `package.json`, or `.github/` CI exists; builds and tests are driven by `Makefile` and `scripts/*.sh`.
 
 > Text/Markdown/code documents use embedded **Neovim (`nvim --embed --clean -u NONE -i NONE --noplugin`)**; CSV/TSV spreadsheets use the built-in C engine (`Sources/CBridge/`). Scoped C engine build/test rules belong in `Sources/CBridge/AGENTS.md` (with `Tests/CBridgeTests/cbridge_test.c`).
+>
+> `Sources/CBridge/libvim_bridge.c` contains no CSV/TSV-specific logic — it is a standalone custom Vim engine kept only for spreadsheets right now. **At the next spreadsheet bug involving Vim semantics/editing, consider migrating CSV/TSV onto `nvim --embed` instead of patching `libvim_bridge.c`** (first preserving CRLF line endings for RFC 4180 CSVs in `NvimEmbeddedBackend.normalizeLineEndings` and `DocumentCoordinateResolver`, since both currently normalize `\r\n`/`\r` to `\n`).
 
 ## Quick Commands
 

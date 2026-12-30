@@ -256,41 +256,65 @@ func testLiveUpdateBroadcastReRendersOpenDocumentsAndViews() throws {
     mdTextView.string = "# Header Delimiter\n**Bold Text**\n"
     mdTextView.updateSyntaxStyling(force: true)
 
-    let csvTextView = VimMDTextView(frame: NSRect(x: 0, y: 0, width: 400, height: 400))
+    final class RedrawSpyTextView: VimMDTextView {
+        var didRequestRedraw = false
+        override var needsDisplay: Bool {
+            get { super.needsDisplay }
+            set {
+                if newValue { didRequestRedraw = true }
+                super.needsDisplay = newValue
+            }
+        }
+    }
+
+    let csvTextView = RedrawSpyTextView(frame: NSRect(x: 0, y: 0, width: 400, height: 400))
     csvTextView.documentSyntaxType = .csv
     csvTextView.string = "Alpha,Beta,Gamma\n"
     csvTextView.updateSyntaxStyling(force: true)
 
-    // Initial check: delimiters styled with initialColor
+    // Initial check: markdown delimiters styled with initialColor; CSV uses custom cell rendering
     if let mdStorage = mdTextView.textStorage {
         let hColor = mdStorage.attributes(at: 0, effectiveRange: nil)[.foregroundColor] as? NSColor
         guard let hc = hColor, colorsAreEqual(hc, initialColor) else {
             throw NSError(domain: "DelimiterColorTests", code: 60, userInfo: [NSLocalizedDescriptionKey: "Initial markdown delimiter color mismatch"])
         }
     }
-    if let csvStorage = csvTextView.textStorage {
-        let commaColor = csvStorage.attributes(at: 5, effectiveRange: nil)[.foregroundColor] as? NSColor
-        guard let cc = commaColor, colorsAreEqual(cc, initialColor) else {
-            throw NSError(domain: "DelimiterColorTests", code: 61, userInfo: [NSLocalizedDescriptionKey: "Initial CSV delimiter color mismatch"])
+    guard csvTextView.usesCustomTabularCellRendering else {
+        throw NSError(domain: "DelimiterColorTests", code: 61, userInfo: [NSLocalizedDescriptionKey: "Expected csvTextView.usesCustomTabularCellRendering == true"])
+    }
+    let initialCsvStorage = NSMutableAttributedString(string: csvTextView.string)
+    TabularSyntaxResolver().renderTabularSyntax(in: initialCsvStorage, isTSV: false)
+    if let cc = initialCsvStorage.attributes(at: 5, effectiveRange: nil)[.foregroundColor] as? NSColor {
+        guard colorsAreEqual(cc, initialColor) else {
+            throw NSError(domain: "DelimiterColorTests", code: 61, userInfo: [NSLocalizedDescriptionKey: "Initial TabularSyntaxResolver delimiter color mismatch"])
         }
+    } else {
+        throw NSError(domain: "DelimiterColorTests", code: 61, userInfo: [NSLocalizedDescriptionKey: "Missing initial TabularSyntaxResolver delimiter color"])
     }
 
     // Live tweak color via DelimiterColorManager (as when user moves slider in NSColorPanel)
+    csvTextView.didRequestRedraw = false
     let newColor = NSColor(calibratedRed: 0.12, green: 0.88, blue: 0.44, alpha: 1.0)
     DelimiterColorManager.shared.delimiterColor = newColor
 
-    // Delimiters should immediately update without manual reload
+    // Markdown delimiters should immediately update; custom-drawn CSV view should request redraw
     if let mdStorage = mdTextView.textStorage {
         let updatedHColor = mdStorage.attributes(at: 0, effectiveRange: nil)[.foregroundColor] as? NSColor
         guard let uhc = updatedHColor, colorsAreEqual(uhc, newColor) else {
             throw NSError(domain: "DelimiterColorTests", code: 62, userInfo: [NSLocalizedDescriptionKey: "Live update did not re-render markdown delimiter to new color"])
         }
     }
-    if let csvStorage = csvTextView.textStorage {
-        let updatedCommaColor = csvStorage.attributes(at: 5, effectiveRange: nil)[.foregroundColor] as? NSColor
-        guard let ucc = updatedCommaColor, colorsAreEqual(ucc, newColor) else {
-            throw NSError(domain: "DelimiterColorTests", code: 63, userInfo: [NSLocalizedDescriptionKey: "Live update did not re-render CSV delimiter to new color"])
+    guard csvTextView.didRequestRedraw else {
+        throw NSError(domain: "DelimiterColorTests", code: 63, userInfo: [NSLocalizedDescriptionKey: "Live update did not mark custom-drawn csvTextView for redraw"])
+    }
+    let updatedCsvStorage = NSMutableAttributedString(string: csvTextView.string)
+    TabularSyntaxResolver().renderTabularSyntax(in: updatedCsvStorage, isTSV: false)
+    if let ucc = updatedCsvStorage.attributes(at: 5, effectiveRange: nil)[.foregroundColor] as? NSColor {
+        guard colorsAreEqual(ucc, newColor) else {
+            throw NSError(domain: "DelimiterColorTests", code: 63, userInfo: [NSLocalizedDescriptionKey: "TabularSyntaxResolver did not pick up updated delimiter color"])
         }
+    } else {
+        throw NSError(domain: "DelimiterColorTests", code: 63, userInfo: [NSLocalizedDescriptionKey: "Missing updated TabularSyntaxResolver delimiter color"])
     }
 
     // Clean up
