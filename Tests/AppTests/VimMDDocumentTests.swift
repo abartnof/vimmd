@@ -766,6 +766,44 @@ func testTabularInitializersUseCBridgeBackend() throws {
     }
 }
 
+func testStaleErrorClearedOnSave() throws {
+    let tempDir = FileManager.default.temporaryDirectory
+    let fileURL = tempDir.appendingPathComponent("stale_error_save_\(UUID().uuidString).md")
+    try "# Hello\nWorld\n".write(to: fileURL, atomically: true, encoding: .utf8)
+    defer { try? FileManager.default.removeItem(at: fileURL) }
+
+    let doc = try VimMDDocument(contentsOf: fileURL, ofType: "net.daringfireball.markdown")
+    doc.makeWindowControllers()
+
+    // 1. Trigger E492 with mistyped :W
+    doc.session?.feedKeys(":W\r")
+    guard let errMsg = doc.currentStatusMessage, errMsg.contains("E492"), doc.isCurrentStatusMessageWarning else {
+        throw NSError(domain: "AppTests", code: 1, userInfo: [NSLocalizedDescriptionKey: "Expected E492 warning after :W, got '\(String(describing: doc.currentStatusMessage))'"])
+    }
+
+    // 2. Save via :w — stale E492 must be cleared and replaced by written status
+    doc.session?.feedKeys(":w\r")
+    guard doc.session?.lastError == nil else {
+        throw NSError(domain: "AppTests", code: 2, userInfo: [NSLocalizedDescriptionKey: "Expected session.lastError to be nil after :w, got '\(String(describing: doc.session?.lastError))'"])
+    }
+    guard let writtenMsg = doc.currentStatusMessage, writtenMsg.contains("written"), !writtenMsg.contains("E492"), !doc.isCurrentStatusMessageWarning else {
+        throw NSError(domain: "AppTests", code: 3, userInfo: [NSLocalizedDescriptionKey: "Expected written status without E492 after :w, got '\(String(describing: doc.currentStatusMessage))' (warning=\(doc.isCurrentStatusMessageWarning))"])
+    }
+
+    // 3. Trigger E492 again, then save via Cmd+S (write(to:...)) path — stale E492 must be cleared
+    doc.session?.feedKeys(":W\r")
+    guard let errMsg2 = doc.currentStatusMessage, errMsg2.contains("E492") else {
+        throw NSError(domain: "AppTests", code: 4, userInfo: [NSLocalizedDescriptionKey: "Expected E492 warning after second :W, got '\(String(describing: doc.currentStatusMessage))'"])
+    }
+    try doc.write(to: fileURL, ofType: "net.daringfireball.markdown", for: .saveOperation, originalContentsURL: fileURL)
+    guard doc.session?.lastError == nil else {
+        throw NSError(domain: "AppTests", code: 5, userInfo: [NSLocalizedDescriptionKey: "Expected session.lastError to be nil after write(to:), got '\(String(describing: doc.session?.lastError))'"])
+    }
+    guard !(doc.currentStatusMessage ?? "").contains("E492"), !doc.isCurrentStatusMessageWarning else {
+        throw NSError(domain: "AppTests", code: 6, userInfo: [NSLocalizedDescriptionKey: "Expected stale E492 warning cleared after write(to:), got '\(String(describing: doc.currentStatusMessage))'"])
+    }
+}
+
 print("=== App Unit Tests ===")
 var total = 0
 var passed = 0
@@ -796,7 +834,8 @@ let tests: [(String, () throws -> Void)] = [
     ("testDocumentLineNumberRulerConfiguration", testDocumentLineNumberRulerConfiguration),
     ("testDocumentTabularSyntaxIntegration", testDocumentTabularSyntaxIntegration),
     ("testDocumentModalTransitionUpdatesModifierStyling", testDocumentModalTransitionUpdatesModifierStyling),
-    ("testTabularInitializersUseCBridgeBackend", testTabularInitializersUseCBridgeBackend)
+    ("testTabularInitializersUseCBridgeBackend", testTabularInitializersUseCBridgeBackend),
+    ("testStaleErrorClearedOnSave", testStaleErrorClearedOnSave)
 ]
 
 for (name, test) in tests {

@@ -432,6 +432,12 @@ public final class VimSession {
         return str.isEmpty ? nil : str
     }
 
+    public func clearLastError() {
+        if backend == .nvim {
+            nvimBackend?.clearLastError()
+        }
+    }
+
     private func checkAndDispatchPendingAction() {
         let action = pendingAction
         if action != VIM_ACTION_NONE {

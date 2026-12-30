@@ -331,12 +331,26 @@ open class VimMDDocument: NSDocument {
     /// The status text last set by a load diagnostic (nil if none / already replaced).
     public var loadDiagnosticStatusMessage: String?
 
+    /// The status text last set from `session.lastError` (nil if none / already replaced).
+    private var lastErrorStatusMessage: String?
+
     public func showStatusMessage(_ text: String, isWarning: Bool = false) {
+        if text != lastErrorStatusMessage {
+            lastErrorStatusMessage = nil
+        }
         self.currentStatusMessage = text
         self.isCurrentStatusMessageWarning = isWarning
         guard let label = self.messageLabel else { return }
         label.stringValue = text
         label.textColor = isWarning ? NSColor.systemOrange : NSColor.secondaryLabelColor
+    }
+
+    private func clearStaleErrorStatusMessage() {
+        session?.clearLastError()
+        if let errMsg = lastErrorStatusMessage, currentStatusMessage == errMsg {
+            lastErrorStatusMessage = nil
+            showStatusMessage("", isWarning: false)
+        }
     }
 
     public var previousMode: VimEngineMode = VIM_MODE_NORMAL
@@ -385,8 +399,14 @@ open class VimMDDocument: NSDocument {
 
             if let err = session.lastError, !err.isEmpty {
                 let warningText = err.hasPrefix("[Warning]") ? err : "[Warning] \(err)"
+                lastErrorStatusMessage = warningText
                 showStatusMessage(warningText, isWarning: true)
             } else {
+                if let errMsg = lastErrorStatusMessage, currentStatusMessage == errMsg {
+                    currentStatusMessage = ""
+                    isCurrentStatusMessageWarning = false
+                    lastErrorStatusMessage = nil
+                }
                 if previousMode == VIM_MODE_COMMAND && currentMode == VIM_MODE_NORMAL {
                     if let pattern = session.lastSearchPattern, !pattern.isEmpty {
                         currentStatusMessage = "/\(pattern)"
@@ -638,11 +658,13 @@ open class VimMDDocument: NSDocument {
         self.textView?.documentSyntaxType = self.documentSyntaxType
         try super.write(to: url, ofType: typeName, for: saveOperation, originalContentsURL: absoluteOriginalContentsURL)
         session?.clearDirty()
+        clearStaleErrorStatusMessage()
         self.updateChangeCount(.changeCleared)
         showSavedChip()
     }
 
     @IBAction override open func save(_ sender: Any?) {
+        clearStaleErrorStatusMessage()
         super.save(sender)
         showSavedChip()
     }

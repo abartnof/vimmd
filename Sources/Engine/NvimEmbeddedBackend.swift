@@ -280,6 +280,7 @@ internal final class NvimEmbeddedBackend {
         let pureUndoOrRedo = (oldMode == VIM_MODE_NORMAL && (keys == "u" || keys == "\u{12}"))
         let wasAwaitingArg = awaitingCharArg
 
+        lastError = nil
         yankEmittedThisCall = false
         if pureUndoOrRedo {
             suppressRegisterYankCheck = true
@@ -348,6 +349,7 @@ internal final class NvimEmbeddedBackend {
         guard isValid, let rpc = client else { return }
 
         let oldMode = mode
+        lastError = nil
         yankEmittedThisCall = false
         suppressRegisterYankCheck = true
         defer { suppressRegisterYankCheck = false }
@@ -397,6 +399,7 @@ internal final class NvimEmbeddedBackend {
 
         let oldMode = mode
         let normalized = Self.normalizeLineEndings(text)
+        lastError = nil
         suppressRegisterYankCheck = true
         defer { suppressRegisterYankCheck = false }
 
@@ -433,6 +436,8 @@ internal final class NvimEmbeddedBackend {
             return
         }
 
+        lastError = nil
+
         if handleSystemActionCommand(trimmed) {
             if mode != oldMode {
                 onModeChanged?(mode)
@@ -440,8 +445,6 @@ internal final class NvimEmbeddedBackend {
             onStatusChanged?()
             return
         }
-
-        lastError = nil
 
         do {
             // If Neovim is blocked waiting for a key or in Visual mode with a range command,
@@ -547,6 +550,10 @@ internal final class NvimEmbeddedBackend {
 
     func clearPendingAction() {
         pendingAction = VIM_ACTION_NONE
+    }
+
+    func clearLastError() {
+        lastError = nil
     }
 
     func serializeBuffer() -> String {
@@ -828,6 +835,8 @@ internal final class NvimEmbeddedBackend {
                         }
                     }
                 }
+            case "msg_clear":
+                lastError = nil
             default:
                 break
             }
@@ -866,6 +875,7 @@ internal final class NvimEmbeddedBackend {
     }
 
     private func handleActionName(_ name: String) {
+        lastError = nil
         switch name {
         case "save":
             pendingAction = VIM_ACTION_SAVE
