@@ -332,6 +332,53 @@ func testNoPreviousSearchWarning() throws {
     }
 }
 
+func testSearchEchoClearsOnSubsequentActionAndUnrelatedCommand() throws {
+    let initialText = "first line\nTarget match\nthird line"
+    let doc = try VimMDDocument(type: "public.plain-text")
+    try doc.read(from: initialText.data(using: .utf8)!, ofType: "public.plain-text")
+    doc.makeWindowControllers()
+
+    guard let tv = doc.textView, let msgLabel = doc.messageLabel else {
+        throw NSError(domain: "SearchPipelineTests", code: 46, userInfo: [NSLocalizedDescriptionKey: "Missing views"])
+    }
+
+    // Run search -> echo appears
+    sendKey(tv, char: "/")
+    for c in "Target" {
+        sendKey(tv, char: String(c))
+    }
+    sendReturn(tv)
+    guard msgLabel.stringValue == "/Target" else {
+        throw NSError(domain: "SearchPipelineTests", code: 47, userInfo: [NSLocalizedDescriptionKey: "Expected '/Target' after search, got '\(msgLabel.stringValue)'"])
+    }
+
+    // Move with 'j' -> search echo clears
+    sendKey(tv, char: "j")
+    guard msgLabel.stringValue.isEmpty else {
+        throw NSError(domain: "SearchPipelineTests", code: 48, userInfo: [NSLocalizedDescriptionKey: "Expected empty status bar after 'j', got '\(msgLabel.stringValue)'"])
+    }
+
+    // Press 'n' -> search echo returns transiently
+    sendKey(tv, char: "n")
+    guard msgLabel.stringValue == "/Target" else {
+        throw NSError(domain: "SearchPipelineTests", code: 49, userInfo: [NSLocalizedDescriptionKey: "Expected '/Target' after 'n', got '\(msgLabel.stringValue)'"])
+    }
+
+    // Enter Insert mode with 'i' -> search echo clears
+    sendKey(tv, char: "i")
+    guard msgLabel.stringValue.isEmpty else {
+        throw NSError(domain: "SearchPipelineTests", code: 50, userInfo: [NSLocalizedDescriptionKey: "Expected empty status bar on entering Insert mode, got '\(msgLabel.stringValue)'"])
+    }
+    sendEscape(tv)
+
+    // Enter ':' and cancel with Esc -> must NOT re-display previous search pattern
+    sendKey(tv, char: ":")
+    sendEscape(tv)
+    guard msgLabel.stringValue.isEmpty else {
+        throw NSError(domain: "SearchPipelineTests", code: 51, userInfo: [NSLocalizedDescriptionKey: "Expected empty status bar after ':<Esc>', got '\(msgLabel.stringValue)'"])
+    }
+}
+
 let tests = [
     ("testLiveSearchPromptUI", testLiveSearchPromptUI),
     ("testStreamingKeystrokesAndBackspace", testStreamingKeystrokesAndBackspace),
@@ -341,6 +388,7 @@ let tests = [
     ("testNextAndPreviousNavigation", testNextAndPreviousNavigation),
     ("testPWhenYankBufferHasContentPerformsPaste", testPWhenYankBufferHasContentPerformsPaste),
     ("testNoPreviousSearchWarning", testNoPreviousSearchWarning),
+    ("testSearchEchoClearsOnSubsequentActionAndUnrelatedCommand", testSearchEchoClearsOnSubsequentActionAndUnrelatedCommand),
 ]
 
 var passedCount = 0

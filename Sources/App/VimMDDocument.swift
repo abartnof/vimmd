@@ -225,8 +225,29 @@ open class VimMDDocument: NSDocument {
         return chip.alphaValue > 0.0 && !chip.isHidden
     }
     public var savedChipTimer: Timer?
-    public var currentStatusMessage: String?
-    public var isCurrentStatusMessageWarning: Bool = false
+    /// Owns the lifecycle and clearing policy for the status bar message slot.
+    /// See `StatusMessageController` for the affordance model and ordering invariants.
+    public let statusMessageController = StatusMessageController()
+
+    public var currentStatusMessage: String? {
+        get { statusMessageController.text }
+        set {
+            if let value = newValue, !value.isEmpty {
+                statusMessageController.showMessage(value, isWarning: statusMessageController.isWarning)
+            } else {
+                statusMessageController.clear()
+            }
+        }
+    }
+
+    public var isCurrentStatusMessageWarning: Bool {
+        get { statusMessageController.isWarning }
+        set {
+            if statusMessageController.isWarning != newValue {
+                statusMessageController.showMessage(statusMessageController.text, isWarning: newValue)
+            }
+        }
+    }
 
     public func showSavedChip(duration: TimeInterval = 2.0) {
         guard let chip = self.savedChipView else { return }
@@ -316,41 +337,36 @@ open class VimMDDocument: NSDocument {
     public func presentLoadDiagnostics() {
         guard let top = pendingLoadDiagnostics.first else {
             // Clean (re-)read: clear only a message that a previous load diagnostic put there.
-            if let shown = loadDiagnosticStatusMessage, currentStatusMessage == shown {
-                showStatusMessage("", isWarning: false)
-            }
-            loadDiagnosticStatusMessage = nil
+            statusMessageController.handleLoadDiagnostic(nil)
+            applyStatusMessageToLabel()
             return
         }
         let prefix = top.severity == .warning ? "[Warning] " : "[Notice] "
         let text = prefix + top.message
-        loadDiagnosticStatusMessage = text
-        showStatusMessage(text, isWarning: true)
+        statusMessageController.handleLoadDiagnostic(text)
+        applyStatusMessageToLabel()
     }
 
     /// The status text last set by a load diagnostic (nil if none / already replaced).
-    public var loadDiagnosticStatusMessage: String?
-
-    /// The status text last set from `session.lastError` (nil if none / already replaced).
-    private var lastErrorStatusMessage: String?
+    public var loadDiagnosticStatusMessage: String? {
+        statusMessageController.activeLoadDiagnosticText
+    }
 
     public func showStatusMessage(_ text: String, isWarning: Bool = false) {
-        if text != lastErrorStatusMessage {
-            lastErrorStatusMessage = nil
-        }
-        self.currentStatusMessage = text
-        self.isCurrentStatusMessageWarning = isWarning
+        statusMessageController.showMessage(text, isWarning: isWarning)
+        applyStatusMessageToLabel()
+    }
+
+    private func applyStatusMessageToLabel() {
         guard let label = self.messageLabel else { return }
-        label.stringValue = text
-        label.textColor = isWarning ? NSColor.systemOrange : NSColor.secondaryLabelColor
+        label.stringValue = statusMessageController.text
+        label.textColor = statusMessageController.isWarning ? NSColor.systemOrange : NSColor.secondaryLabelColor
     }
 
     private func clearStaleErrorStatusMessage() {
         session?.clearLastError()
-        if let errMsg = lastErrorStatusMessage, currentStatusMessage == errMsg {
-            lastErrorStatusMessage = nil
-            showStatusMessage("", isWarning: false)
-        }
+        statusMessageController.syncError(nil)
+        applyStatusMessageToLabel()
     }
 
     public var previousMode: VimEngineMode = VIM_MODE_NORMAL
@@ -395,27 +411,10 @@ open class VimMDDocument: NSDocument {
             let normalMsgX = max(ceil(155.0 * scale), badgeRight + ceil(12.0 * scale))
             let normalMsgWidth = max(ceil(60.0 * scale), rightBound - normalMsgX - ceil(10.0 * scale))
             messageLabel?.frame = NSRect(x: normalMsgX, y: subviewY, width: normalMsgWidth, height: subviewHeight)
-            messageLabel?.font = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .bold)
+            messageLabel?.font = VimMDFont.bold(size: fontSize)
 
-            if let err = session.lastError, !err.isEmpty {
-                let warningText = err.hasPrefix("[Warning]") ? err : "[Warning] \(err)"
-                lastErrorStatusMessage = warningText
-                showStatusMessage(warningText, isWarning: true)
-            } else {
-                if let errMsg = lastErrorStatusMessage, currentStatusMessage == errMsg {
-                    currentStatusMessage = ""
-                    isCurrentStatusMessageWarning = false
-                    lastErrorStatusMessage = nil
-                }
-                if previousMode == VIM_MODE_COMMAND && currentMode == VIM_MODE_NORMAL {
-                    if let pattern = session.lastSearchPattern, !pattern.isEmpty {
-                        currentStatusMessage = "/\(pattern)"
-                        isCurrentStatusMessageWarning = false
-                    }
-                }
-                messageLabel?.stringValue = currentStatusMessage ?? ""
-                messageLabel?.textColor = isCurrentStatusMessageWarning ? NSColor.systemOrange : NSColor.secondaryLabelColor
-            }
+            statusMessageController.syncError(session.lastError)
+            applyStatusMessageToLabel()
         }
         self.textView?.enclosingScrollView?.verticalRulerView?.needsDisplay = true
         previousMode = currentMode
@@ -782,12 +781,17 @@ open class VimMDDocument: NSDocument {
             self?.updateStatusDisplay()
         }
         tv.onSearchNavigated = { [weak self] msg in
-            self?.showStatusMessage(msg, isWarning: false)
+            self?.statusMessageController.showSearchEcho(msg)
+            self?.applyStatusMessageToLabel()
         }
         tv.onCommandCancelled = { [weak self] in
-            self?.currentStatusMessage = ""
-            self?.isCurrentStatusMessageWarning = false
+            self?.statusMessageController.handleCommandCancelled()
+            self?.applyStatusMessageToLabel()
             self?.updateStatusDisplay()
+        }
+        tv.onUserAction = { [weak self] in
+            self?.statusMessageController.handleUserAction()
+            self?.applyStatusMessageToLabel()
         }
 
         scrollView.documentView = tv
@@ -800,7 +804,8 @@ open class VimMDDocument: NSDocument {
             self?.toggleWrapLines(nil)
         }
         tv.onFlashFeedback = { [weak self] msg in
-            self?.showStatusMessage(msg, isWarning: false)
+            self?.statusMessageController.showTransientFeedback(msg)
+            self?.applyStatusMessageToLabel()
         }
         tv.onMagnificationChanged = { [weak self] scale in
             self?.applyMagnificationScale(scale)

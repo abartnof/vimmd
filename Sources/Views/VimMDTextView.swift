@@ -37,6 +37,11 @@ open class VimMDTextView: NSTextView {
     /// Callback invoked when flash feedback status is generated (e.g. header copy).
     public var onFlashFeedback: ((String) -> Void)?
 
+    /// Callback invoked at the start of a user keystroke so transient status bar
+    /// messages (e.g. search echoes, save confirmations, action warnings) clear
+    /// before the engine processes the new input.
+    public var onUserAction: (() -> Void)?
+
     public var wrapLines: Bool = true {
         didSet {
             applyWrapLinesSetting()
@@ -2446,6 +2451,7 @@ open class VimMDTextView: NSTextView {
                         let direction = (isDown || isDownCount) ? 1 : -1
                         let totalRows = totalTabularRows()
                         let targetRow = max(0, min(totalRows - 1, currentCell.row + direction * count))
+                        onUserAction?()
                         positionCaret(atRow: targetRow, column: currentCell.column, intraCellOffset: currentCell.intraCellOffset)
                         updateStatusDisplay()
                         return
@@ -2454,22 +2460,26 @@ open class VimMDTextView: NSTextView {
             }
 
             if let chars = event.characters, !chars.isEmpty {
-                let isSearchNav = isNormal && (chars == "n" || chars == "N" || chars == "p")
+                let isSearchNav = isNormal && (chars == "n" || chars == "N")
                 let isSearchCR = wasCommand && (chars == "\r" || chars == "\n")
                 let searchBuf = wasCommand ? session.commandLineBuffer : ""
-                let isSearchCmd = searchBuf.hasPrefix("/")
+                let isSearchCmd = searchBuf.hasPrefix("/") || searchBuf.hasPrefix("?")
+                let searchPrefix = searchBuf.hasPrefix("?") ? "?" : "/"
                 let searchPat = isSearchCmd ? String(searchBuf.dropFirst()) : ""
 
+                // Dismiss previous transient status messages before feeding the new keystroke
+                // so any fresh echo/feedback emitted below survives trailing status syncs.
+                onUserAction?()
                 session.feedKeys(chars)
 
                 if isNormal && (chars == "o" || chars == "O") && isTabularDocument {
                     alignNewRowSchemaIfNeeded()
                 }
 
-                if isSearchCR && session.lastError == nil {
+                if isSearchCR && isSearchCmd && session.lastError == nil {
                     let activePat = searchPat.isEmpty ? (session.lastSearchPattern ?? "") : searchPat
                     if !activePat.isEmpty {
-                        onSearchNavigated?("/\(activePat)")
+                        onSearchNavigated?("\(searchPrefix)\(activePat)")
                     }
                 } else if isSearchNav && session.lastError == nil, let pat = session.lastSearchPattern {
                     onSearchNavigated?("/\(pat)")
@@ -2496,15 +2506,17 @@ open class VimMDTextView: NSTextView {
                     return
                 } else if event.keyCode == 36 || event.keyCode == 76 { // Return / Enter
                     let searchBuf = session.commandLineBuffer
-                    let isSearchCmd = searchBuf.hasPrefix("/")
+                    let isSearchCmd = searchBuf.hasPrefix("/") || searchBuf.hasPrefix("?")
+                    let searchPrefix = searchBuf.hasPrefix("?") ? "?" : "/"
                     let searchPat = isSearchCmd ? String(searchBuf.dropFirst()) : ""
 
+                    onUserAction?()
                     session.feedKeys("\r")
 
                     if isSearchCmd && session.lastError == nil {
                         let activePat = searchPat.isEmpty ? (session.lastSearchPattern ?? "") : searchPat
                         if !activePat.isEmpty {
-                            onSearchNavigated?("/\(activePat)")
+                            onSearchNavigated?("\(searchPrefix)\(activePat)")
                         }
                     }
 
@@ -2528,6 +2540,7 @@ open class VimMDTextView: NSTextView {
         }
 
         // Insert mode
+        onUserAction?()
         // 1. Escape key
         if event.keyCode == 53 || event.characters == "\u{1b}" {
             session.feedKeys("\u{1b}")
