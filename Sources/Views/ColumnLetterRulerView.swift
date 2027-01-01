@@ -29,7 +29,7 @@ open class ColumnLetterRulerView: NSRulerView {
     }
 
     public var font: NSFont {
-        return NSFont.monospacedSystemFont(ofSize: 11.0 * uiScale, weight: .bold)
+        return VimMDFont.bold(size: 11.0 * uiScale)
     }
 
     // MARK: - Disable Ruler Accessories and Markers

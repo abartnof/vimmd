@@ -45,7 +45,7 @@ public enum TabularCellLayout {
     }
 
     public static func singleLineHeight(for fontSize: CGFloat) -> CGFloat {
-        let regularFont = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
+        let regularFont = VimMDFont.regular(size: fontSize)
         let metricsHeight = ceil(regularFont.ascender - regularFont.descender + regularFont.leading)
         return max(defaultSingleLineHeight, metricsHeight + 2.0)
     }
@@ -80,8 +80,8 @@ public enum TabularCellLayout {
             return RowMetrics(rowOriginsY: origins, rowHeights: heights, totalHeight: max(baseHeight, y))
         }
 
-        let regularFont = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
-        let boldFont = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .bold)
+        let regularFont = VimMDFont.regular(size: fontSize)
+        let boldFont = VimMDFont.bold(size: fontSize)
         let boldCharWidth = ("M" as NSString).size(withAttributes: [.font: boldFont]).width
         let maxCharWidth = boldCharWidth * 1.25
 
@@ -412,7 +412,7 @@ public enum TabularCellLayout {
         let colWidth = col < colWidths.count ? colWidths[col] : 240.0
         let cellRect = NSRect(x: columnMinX(col), y: rowY, width: colWidth, height: rowH)
         let textRect = cellTextRect(for: cellRect)
-        let font = NSFont.monospacedSystemFont(ofSize: fontSize, weight: rowIdx == 0 ? .bold : .regular)
+        let font = VimMDFont.mono(size: fontSize, weight: rowIdx == 0 ? .bold : .regular)
 
         if field.range.length == 0 {
             return NSRect(x: textRect.minX, y: textRect.minY, width: 2.0, height: baseHeight)

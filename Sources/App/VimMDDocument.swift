@@ -61,7 +61,7 @@ open class SavedChipView: NSView {
         let chipHeight = ceil(18.0 * scale)
         let chipWidth = ceil(78.0 * scale)
         self.layer?.cornerRadius = chipHeight / 2.0
-        label.font = NSFont.systemFont(ofSize: 10.5 * scale, weight: .semibold)
+        label.font = VimMDFont.semiBold(size: 10.5 * scale)
         if #available(macOS 11.0, *), let baseImg = NSImage(systemSymbolName: "checkmark.circle.fill", accessibilityDescription: "Saved") {
             let config = NSImage.SymbolConfiguration(pointSize: 10.0 * scale, weight: .semibold)
             let symbol = baseImg.withSymbolConfiguration(config) ?? baseImg
@@ -76,7 +76,7 @@ open class SavedChipView: NSView {
         updatePillColors()
 
         label.translatesAutoresizingMaskIntoConstraints = false
-        label.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+        label.font = VimMDFont.semiBold(size: 10.5)
         label.textColor = NSColor.systemGreen
         label.alignment = .center
         label.backgroundColor = .clear
@@ -320,7 +320,7 @@ open class VimMDDocument: NSDocument {
         guard let badge = modeBadgeView else { return }
         let scale = self.currentMagnificationScale
         let targetTextLeft = textBodyLeftMargin()
-        let sampleFont = badge.font ?? NSFont.monospacedSystemFont(ofSize: 11.0 * scale, weight: .bold)
+        let sampleFont = badge.font ?? VimMDFont.bold(size: 11.0 * scale)
         let textSize = (badge.stringValue as NSString).size(withAttributes: [.font: sampleFont])
         let internalPadding = max(0, (badge.frame.width - textSize.width) / 2.0)
         let badgeX = targetTextLeft - internalPadding
@@ -382,7 +382,7 @@ open class VimMDDocument: NSDocument {
         let fontSize = 11.0 * scale
 
         posLabel?.stringValue = "Ln \(pos.line), Col \(pos.byteCol)"
-        posLabel?.font = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
+        posLabel?.font = VimMDFont.regular(size: fontSize)
         if let win = self.windowControllers.first?.window {
             let baseTitle = self.displayName ?? "Untitled"
             win.title = baseTitle
@@ -397,7 +397,7 @@ open class VimMDDocument: NSDocument {
             let promptWidth = max(ceil(60.0 * scale), rightBound - ceil(16.0 * scale))
             let promptX = ceil(8.0 * scale)
             messageLabel?.frame = NSRect(x: promptX, y: subviewY, width: promptWidth, height: subviewHeight)
-            messageLabel?.font = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .bold)
+            messageLabel?.font = VimMDFont.bold(size: fontSize)
             messageLabel?.textColor = NSColor.labelColor
             let cmd = session.commandLineBuffer
             messageLabel?.stringValue = cmd
@@ -488,7 +488,7 @@ open class VimMDDocument: NSDocument {
         if let posLbl = self.posLabel {
             let posX = contentBounds.width - posRightMargin - posWidth
             posLbl.frame = NSRect(x: posX, y: subviewY, width: posWidth, height: subviewHeight)
-            posLbl.font = NSFont.monospacedSystemFont(ofSize: 11.0 * clamped, weight: .regular)
+            posLbl.font = VimMDFont.regular(size: 11.0 * clamped)
         }
 
         if let badge = self.modeBadgeView {
@@ -497,7 +497,7 @@ open class VimMDDocument: NSDocument {
         }
 
         if let msgLbl = self.messageLabel {
-            msgLbl.font = NSFont.monospacedSystemFont(ofSize: 11.0 * clamped, weight: .bold)
+            msgLbl.font = VimMDFont.bold(size: 11.0 * clamped)
         }
 
         updateStatusDisplay()
@@ -856,7 +856,7 @@ open class VimMDDocument: NSDocument {
         posLbl.isEditable = false
         posLbl.isBordered = false
         posLbl.backgroundColor = .clear
-        posLbl.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
+        posLbl.font = VimMDFont.regular(size: 11)
         posLbl.textColor = NSColor.secondaryLabelColor
         posLbl.alignment = .right
         posLbl.stringValue = "Ln 1, Col 1"
@@ -869,7 +869,7 @@ open class VimMDDocument: NSDocument {
         msgLbl.isEditable = false
         msgLbl.isBordered = false
         msgLbl.backgroundColor = .clear
-        msgLbl.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .bold)
+        msgLbl.font = VimMDFont.bold(size: 11)
         msgLbl.textColor = isCurrentStatusMessageWarning ? NSColor.systemOrange : NSColor.secondaryLabelColor
         msgLbl.stringValue = currentStatusMessage ?? ""
         statusBar.addSubview(msgLbl)

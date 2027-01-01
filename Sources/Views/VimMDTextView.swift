@@ -161,10 +161,11 @@ open class VimMDTextView: NSTextView {
     public var documentSyntaxType: DocumentSyntaxType = .markdown {
         didSet {
             if documentSyntaxType == .plainText {
-                self.font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+                let monoFont = VimMDFont.regular(size: 13)
+                self.font = monoFont
                 self.textColor = NSColor.textColor
                 self.typingAttributes = [
-                    .font: NSFont.monospacedSystemFont(ofSize: 13, weight: .regular),
+                    .font: monoFont,
                     .foregroundColor: NSColor.textColor
                 ]
             }
@@ -229,10 +230,11 @@ open class VimMDTextView: NSTextView {
         if !(self.layoutManager is TabularLayoutManager), let container = self.textContainer {
             container.replaceLayoutManager(TabularLayoutManager())
         }
-        self.font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+        let defaultMono = VimMDFont.regular(size: 13)
+        self.font = defaultMono
         self.textColor = NSColor.textColor
         self.typingAttributes = [
-            .font: NSFont.monospacedSystemFont(ofSize: 13, weight: .regular),
+            .font: defaultMono,
             .foregroundColor: NSColor.textColor
         ]
         self.isVerticallyResizable = true
@@ -607,7 +609,7 @@ open class VimMDTextView: NSTextView {
             }
         case .plainText:
             let fullRange = NSRange(location: 0, length: storage.length)
-            let monoFont = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+            let monoFont = VimMDFont.regular(size: 13)
             if storage.length > 0 {
                 storage.setAttributes([
                     .font: monoFont,
@@ -703,7 +705,7 @@ open class VimMDTextView: NSTextView {
             storage.beginEditing()
             if targetRange.location <= storage.length && targetRange.location + targetRange.length <= storage.length {
                 if documentSyntaxType == .plainText {
-                    let monoFont = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+                    let monoFont = VimMDFont.regular(size: 13)
                     let attrRepl = NSAttributedString(string: replacement, attributes: [
                         .font: monoFont,
                         .foregroundColor: NSColor.textColor
@@ -909,24 +911,24 @@ open class VimMDTextView: NSTextView {
         if isTabularDocument {
             let fontSize = self.font?.pointSize ?? 13.0
             guard let storage = self.textStorage, storage.length > 0 else {
-                return NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
+                return VimMDFont.regular(size: fontSize)
             }
             let fullString = storage.string as NSString
             let records = tabularRecordRanges()
             if records.isEmpty {
-                return NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
+                return VimMDFont.regular(size: fontSize)
             }
             if characterIndex >= fullString.length {
                 let lastChar = fullString.character(at: fullString.length - 1)
                 if lastChar == 10 || lastChar == 13 {
-                    return NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
+                    return VimMDFont.regular(size: fontSize)
                 }
             }
             let clamped = max(0, min(fullString.length - 1, characterIndex))
             let isHeader = clamped < NSMaxRange(records[0])
-            return NSFont.monospacedSystemFont(ofSize: fontSize, weight: isHeader ? .bold : .regular)
+            return VimMDFont.mono(size: fontSize, weight: isHeader ? .bold : .regular)
         }
-        let fallbackFont = self.font ?? NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+        let fallbackFont = self.font ?? VimMDFont.regular(size: 13)
         guard let storage = self.textStorage, storage.length > 0 else {
             return fallbackFont
         }
@@ -936,7 +938,7 @@ open class VimMDTextView: NSTextView {
 
     public func glyphCellWidth(at charIndex: Int) -> CGFloat {
         let effectiveFont = fontAt(characterIndex: charIndex)
-        let defaultWidth = (("M" as NSString).size(withAttributes: [.font: effectiveFont])).width
+        let defaultWidth = VimMDFont.cellAdvanceWidth(for: effectiveFont)
 
         guard let layoutManager = self.layoutManager, let textContainer = self.textContainer else {
             return defaultWidth
@@ -961,14 +963,26 @@ open class VimMDTextView: NSTextView {
             if sub == "," || sub == "\t" {
                 return defaultWidth
             }
+            if effectiveFont.isFixedPitch && sub.utf16.count == 1 && (sub.utf16.first ?? 0) < 0x1100 {
+                return defaultWidth
+            }
             let measured = (sub as NSString).size(withAttributes: [.font: effectiveFont]).width
+            if effectiveFont.isFixedPitch && measured <= defaultWidth * 1.15 {
+                return defaultWidth
+            }
             return (measured > 0 && measured < 200) ? measured : defaultWidth
+        }
+        if effectiveFont.isFixedPitch && sub.utf16.count == 1 && (sub.utf16.first ?? 0) < 0x1100 {
+            return defaultWidth
         }
         let glyphRange = layoutManager.glyphRange(forCharacterRange: charRange, actualCharacterRange: nil)
         guard glyphRange.location != NSNotFound && glyphRange.location + glyphRange.length <= layoutManager.numberOfGlyphs else {
             return defaultWidth
         }
         let rect = layoutManager.boundingRect(forGlyphRange: glyphRange, in: textContainer)
+        if effectiveFont.isFixedPitch && rect.width <= defaultWidth * 1.15 {
+            return defaultWidth
+        }
         return (rect.width > 0 && rect.width < 200) ? rect.width : defaultWidth
     }
 
@@ -1890,8 +1904,8 @@ open class VimMDTextView: NSTextView {
         guard !recordRanges.isEmpty else { return }
 
         let fontSize = self.font?.pointSize ?? 13.0
-        let regularFont = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
-        let boldFont = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .bold)
+        let regularFont = VimMDFont.regular(size: fontSize)
+        let boldFont = VimMDFont.bold(size: fontSize)
         let selection = selectedRange()
 
         // Precompute column X offsets
@@ -2046,8 +2060,8 @@ open class VimMDTextView: NSTextView {
         let recordRanges = tabularRecordRanges()
         guard !recordRanges.isEmpty else { return }
 
-        let regularFont = NSFont.monospacedSystemFont(ofSize: self.font?.pointSize ?? 13.0, weight: .regular)
-        let boldFont = NSFont.monospacedSystemFont(ofSize: self.font?.pointSize ?? 13.0, weight: .bold)
+        let regularFont = VimMDFont.regular(size: self.font?.pointSize ?? 13.0)
+        let boldFont = VimMDFont.bold(size: self.font?.pointSize ?? 13.0)
 
         let headerRect = pinnedHeaderRect()
         let colRect = pinnedColumnRect()

@@ -197,7 +197,7 @@ open class LineNumberRulerView: NSRulerView {
 
         let digits = max(3, String(lineCount).count)
         let scale = self.uiScale
-        let sampleFont = NSFont.monospacedDigitSystemFont(ofSize: 11.0 * scale, weight: .regular)
+        let sampleFont = VimMDFont.regular(size: 11.0 * scale)
         let digitWidth = ("8" as NSString).size(withAttributes: [.font: sampleFont]).width
         let targetThickness = ceil(CGFloat(digits) * digitWidth + 18.0 * scale)
 
@@ -342,10 +342,10 @@ open class LineNumberRulerView: NSRulerView {
     }
 
     public var activeFont: NSFont {
-        return NSFont.monospacedDigitSystemFont(ofSize: 11.0 * uiScale, weight: .bold)
+        return VimMDFont.bold(size: 11.0 * uiScale)
     }
     public var inactiveFont: NSFont {
-        return NSFont.monospacedDigitSystemFont(ofSize: 11.0 * uiScale, weight: .regular)
+        return VimMDFont.regular(size: 11.0 * uiScale)
     }
     public var activeAttrs: [NSAttributedString.Key: Any] {
         return [

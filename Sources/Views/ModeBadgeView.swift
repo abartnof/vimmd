@@ -29,7 +29,7 @@ open class ModeBadgeView: NSTextField {
     }
 
     public var textOriginXInSuperview: CGFloat {
-        let sampleFont = self.font ?? NSFont.monospacedSystemFont(ofSize: 11, weight: .bold)
+        let sampleFont = self.font ?? VimMDFont.bold(size: 11)
         let textSize = (self.stringValue as NSString).size(withAttributes: [.font: sampleFont])
         let internalTextX = (self.bounds.width - textSize.width) / 2.0
         return self.frame.origin.x + internalTextX
@@ -51,7 +51,7 @@ open class ModeBadgeView: NSTextField {
         self.isBordered = false
         self.drawsBackground = false
         self.alignment = .center
-        self.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .bold)
+        self.font = VimMDFont.bold(size: 11)
         self.textColor = NSColor.white
         updateBadge()
     }
@@ -71,11 +71,11 @@ open class ModeBadgeView: NSTextField {
     }
 
     public func applyScale(_ scale: CGFloat) {
-        self.font = NSFont.monospacedSystemFont(ofSize: 11.0 * scale, weight: .bold)
+        self.font = VimMDFont.bold(size: 11.0 * scale)
         self.cornerRadius = 4.5 * scale
         self.horizontalPadding = 8.0 * scale
         let targetHeight = ceil(16.0 * scale)
-        let sampleFont = self.font ?? NSFont.monospacedSystemFont(ofSize: 11.0 * scale, weight: .bold)
+        let sampleFont = self.font ?? VimMDFont.bold(size: 11.0 * scale)
         let textSize = (self.stringValue as NSString).size(withAttributes: [.font: sampleFont])
         let targetWidth = max(ceil(56.0 * scale), ceil(textSize.width + horizontalPadding * 2.0))
         self.setFrameSize(NSSize(width: targetWidth, height: targetHeight))
@@ -85,7 +85,7 @@ open class ModeBadgeView: NSTextField {
     public func updateFrameWidth() {
         guard !self.stringValue.isEmpty else { return }
         let scale = (self.font?.pointSize ?? 11.0) / 11.0
-        let sampleFont = self.font ?? NSFont.monospacedSystemFont(ofSize: 11.0 * scale, weight: .bold)
+        let sampleFont = self.font ?? VimMDFont.bold(size: 11.0 * scale)
         let textSize = (self.stringValue as NSString).size(withAttributes: [.font: sampleFont])
         let targetWidth = max(ceil(56.0 * scale), ceil(textSize.width + horizontalPadding * 2.0))
         let targetHeight = self.frame.height > 0 ? self.frame.height : ceil(16.0 * scale)
@@ -104,7 +104,7 @@ open class ModeBadgeView: NSTextField {
         pillPath.fill()
 
         // 2. Draw centered bold crisp white mode label
-        let textFont = self.font ?? NSFont.monospacedSystemFont(ofSize: 11, weight: .bold)
+        let textFont = self.font ?? VimMDFont.bold(size: 11)
         let style = NSMutableParagraphStyle()
         style.alignment = .center
         let attrs: [NSAttributedString.Key: Any] = [

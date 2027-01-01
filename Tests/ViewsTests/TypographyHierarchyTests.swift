@@ -50,7 +50,7 @@ This is normal body text with `inline_code` and **bold** text.
         throw NSError(domain: "TypographyTests", code: 5, userInfo: [NSLocalizedDescriptionKey: "Expected header to be bold"])
     }
 
-    // 2. Body text: "This is normal body text with " should have proportional systemFont of size 14
+    // 2. Body text: "This is normal body text with " should have monospaced IBM Plex Mono font of size 14
     let bodyRange = fullString.range(of: "This is normal body text with ")
     guard bodyRange.location != NSNotFound else {
         throw NSError(domain: "TypographyTests", code: 6, userInfo: [NSLocalizedDescriptionKey: "Body text not found"])
@@ -61,8 +61,8 @@ This is normal body text with `inline_code` and **bold** text.
     guard bodyFont.pointSize == 14 else {
         throw NSError(domain: "TypographyTests", code: 8, userInfo: [NSLocalizedDescriptionKey: "Expected body font size 14, got \(bodyFont.pointSize)"])
     }
-    guard !bodyFont.isFixedPitch else {
-        throw NSError(domain: "TypographyTests", code: 9, userInfo: [NSLocalizedDescriptionKey: "Body text must be proportional (SF Pro), not fixed pitch"])
+    guard bodyFont.isFixedPitch else {
+        throw NSError(domain: "TypographyTests", code: 9, userInfo: [NSLocalizedDescriptionKey: "Body text must be monospaced (IBM Plex Mono)"])
     }
 
     // 3. Inline code span: "`inline_code`" should have monospaced font of size 13
@@ -128,7 +128,7 @@ Regular body line.
         throw NSError(domain: "TypographyTests", code: 4, userInfo: [NSLocalizedDescriptionKey: "Expected frontmatter to be monospaced 13pt"])
     }
 
-    // Body content after frontmatter should be proportional 14pt
+    // Body content after frontmatter should be monospaced 14pt
     let bodyRange = fullString.range(of: "Regular body line.")
     guard bodyRange.location != NSNotFound else {
         throw NSError(domain: "TypographyTests", code: 5, userInfo: [NSLocalizedDescriptionKey: "Body line not found"])
@@ -136,8 +136,8 @@ Regular body line.
     guard let bodyFont = storage.attribute(.font, at: bodyRange.location, effectiveRange: nil) as? NSFont else {
         throw NSError(domain: "TypographyTests", code: 6, userInfo: [NSLocalizedDescriptionKey: "Body font missing"])
     }
-    guard bodyFont.pointSize == 14 && !bodyFont.isFixedPitch else {
-        throw NSError(domain: "TypographyTests", code: 7, userInfo: [NSLocalizedDescriptionKey: "Expected body text to be proportional 14pt"])
+    guard bodyFont.pointSize == 14 && bodyFont.isFixedPitch else {
+        throw NSError(domain: "TypographyTests", code: 7, userInfo: [NSLocalizedDescriptionKey: "Expected body text to be monospaced 14pt"])
     }
 }
 

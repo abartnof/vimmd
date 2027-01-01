@@ -87,8 +87,8 @@ public struct TabularSyntaxResolver {
 
         let recordRanges = parseRecordRanges(in: fullString, isTSV: isTSV)
 
-        let regularFont = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
-        let boldFont = NSFont.monospacedSystemFont(ofSize: 13, weight: .bold)
+        let regularFont = VimMDFont.regular(size: 13)
+        let boldFont = VimMDFont.bold(size: 13)
 
         var maxCols = 1
         var parsedLines: [[(columnIndex: Int, range: NSRange)]] = []
@@ -168,8 +168,8 @@ public struct TabularSyntaxResolver {
         // Find all RFC 4180 record ranges
         let recordRanges = parseRecordRanges(in: fullString, isTSV: isTSV)
 
-        let regularFont = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
-        let boldFont = NSFont.monospacedSystemFont(ofSize: 13, weight: .bold)
+        let regularFont = VimMDFont.regular(size: 13)
+        let boldFont = VimMDFont.bold(size: 13)
         let delimiterColor = DelimiterColorManager.shared.delimiterColor
 
         let colWidths = calculateColumnWidths(in: storage, isTSV: isTSV, wrapTableCells: wrapTableCells, customColumnWidths: customColumnWidths)

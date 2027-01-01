@@ -153,7 +153,7 @@ public struct MarkdownSyntaxResolver {
         }
 
         if isCurrentEditingLine {
-            let monoFont = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+            let monoFont = VimMDFont.regular(size: 13)
             return NSAttributedString(string: line, attributes: [.font: monoFont])
         }
 
@@ -168,11 +168,11 @@ public struct MarkdownSyntaxResolver {
             displayText = content
             let level = headerPrefix.filter { $0 == "#" }.count
             let size: CGFloat = max(14, 24 - CGFloat(level * 2))
-            let headerFont = NSFont.boldSystemFont(ofSize: size)
+            let headerFont = VimMDFont.bold(size: size)
             return NSAttributedString(string: displayText, attributes: [.font: headerFont])
         }
 
-        let baseFont = NSFont.systemFont(ofSize: 14)
+        let baseFont = VimMDFont.regular(size: 14)
         return NSAttributedString(string: displayText, attributes: [.font: baseFont])
     }
 
@@ -193,11 +193,11 @@ public struct MarkdownSyntaxResolver {
             idx = lr.location + lr.length
         }
 
-        let defaultFont = NSFont.systemFont(ofSize: 14)
-        let defaultBoldFont = NSFontManager.shared.convert(defaultFont, toHaveTrait: .boldFontMask)
-        let defaultItalicFont = NSFontManager.shared.convert(defaultFont, toHaveTrait: .italicFontMask)
+        let defaultFont = VimMDFont.regular(size: 14)
+        let defaultBoldFont = VimMDFont.bold(size: 14)
+        let defaultItalicFont = VimMDFont.italic(size: 14)
         let defaultTextColor = NSColor.labelColor
-        let monoFont = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+        let monoFont = VimMDFont.regular(size: 13)
         let codeFont = monoFont
         let delimiterColor = DelimiterColorManager.shared.delimiterColor
         let modifierColor = isInsertMode ? defaultTextColor : delimiterColor
@@ -296,7 +296,7 @@ public struct MarkdownSyntaxResolver {
                     default: return 13
                     }
                 }()
-                let hFont = NSFont.boldSystemFont(ofSize: size)
+                let hFont = VimMDFont.bold(size: size)
                 lineFont = hFont
                 textStorage.addAttribute(.font, value: hFont, range: lineRange)
 
